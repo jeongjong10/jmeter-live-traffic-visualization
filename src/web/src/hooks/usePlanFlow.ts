@@ -76,6 +76,8 @@ export function usePlanFlow() {
     if (!response.ok || !body.plan) throw new Error(body.error ?? `jmx 등록 실패 (${response.status})`);
     // The collector starts an empty live recording for the new plan.
     store.reset(); setVersion(store.version);
+    // A selected stored run is drawn with its own plan, so leave it to show the new one.
+    setViewRun(null);
     setPlan(body.plan);
   }, [store]);
 
