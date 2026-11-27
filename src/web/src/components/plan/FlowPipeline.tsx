@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, useState } from 'react';
 import type { StageDefinition } from '../TopologyCanvas';
 import { slowdownLevel, type Badge, type Halt, type StepState, type Visit } from '../../services/flowModel';
 import { loadColor, useClock, type PlaybackClock } from '../FlowParts';
+import type { SectionInfo } from '../../services/stepGroups';
 
 const NODE_W = 216; const NODE_H = 196; const GAP_X = 46; const GAP_Y = 58; const PAD = 16;
 /** Height reserved at the bottom of each node for user tokens (two rows). */
@@ -61,9 +62,9 @@ export function TokenShape({ style, state, x, y, label, progress = 0, focused = 
   </g></g>;
 }
 
-/** Nodes and edges: refreshed with the throttled statistics, not every frame. `summary` = completed run, states hold each step's peaks. */
-const NodesLayer = memo(function NodesLayer({ stages, states, started, finished, plannedUsers, halts, selectedStage, badges, summary, slots, width, height, onSelectStage }: {
-  stages: StageDefinition[]; states: StepState[]; started: number; finished: number; plannedUsers: number; halts: Halt[]; selectedStage: string | null; badges: Map<string, Badge[]>; summary: boolean; slots: Slot[]; width: number; height: number; onSelectStage: (id: string) => void;
+/** Nodes and edges: refreshed with the throttled statistics, not every frame. `summary` = completed run, states hold each step's peaks. `sections`: nodes that stand for a section (press to open or close). */
+const NodesLayer = memo(function NodesLayer({ stages, states, started, finished, plannedUsers, halts, selectedStage, badges, summary, slots, width, height, sections, onSelectStage }: {
+  stages: StageDefinition[]; states: StepState[]; started: number; finished: number; plannedUsers: number; halts: Halt[]; selectedStage: string | null; badges: Map<string, Badge[]>; summary: boolean; slots: Slot[]; width: number; height: number; sections?: ReadonlyMap<string, SectionInfo>; onSelectStage: (id: string) => void;
 }) {
   const halted = new Map<string, number>(); halts.forEach(halt => halted.set(halt.stepId, (halted.get(halt.stepId) ?? 0) + 1));
   return <>
@@ -79,11 +80,11 @@ const NodesLayer = memo(function NodesLayer({ stages, states, started, finished,
       <p id="jlt-flow-start-count" className="mt-2 text-lg font-semibold text-slate-100">{started}<span id="jlt-flow-start-planned" className="ml-1 text-xs font-normal text-slate-400">/ {plannedUsers}명 출발</span></p>
     </div>
     {stages.map((stage, index) => { const state = states[index]; const node = slots[index + 1]; const selected = selectedStage === stage.id; const stops = halted.get(stage.id) ?? 0; const order = stage.order ?? index + 1;
-      const level = state.slowdown === null ? null : slowdownLevel(state.slowdown); const perUser = state.reached ? state.calls / state.reached : 0; const n = `jlt-node-${stage.id}`;
-      return <button key={stage.id} id={n} data-testid={`step-node-${stage.id}`} onClick={() => onSelectStage(stage.id)} title={`${order}. ${stage.name}\n${stage.endpoint}`}
-        className={`absolute flex flex-col rounded-xl border px-2.5 pt-2.5 text-left text-xs transition-colors [&>*]:shrink-0 ${selected ? 'border-slate-50 ring-2 ring-slate-50/60' : 'border-slate-700'}`}
+      const level = state.slowdown === null ? null : slowdownLevel(state.slowdown); const perUser = state.reached ? state.calls / state.reached : 0; const n = `jlt-node-${stage.id}`; const section = sections?.get(stage.id);
+      return <button key={stage.id} id={n} data-testid={`step-node-${stage.id}`} onClick={() => onSelectStage(stage.id)} title={section ? `${section.first}–${section.last}. ${stage.name}\n${section.count}개 단계 구간 · 누르면 ${section.expanded ? '접기' : '펼치기'}` : `${order}. ${stage.name}\n${stage.endpoint}`}
+        className={`absolute flex flex-col rounded-xl border px-2.5 pt-2.5 text-left text-xs transition-colors [&>*]:shrink-0 ${section ? 'border-dashed' : ''} ${selected ? 'border-slate-50 ring-2 ring-slate-50/60' : 'border-slate-700'}`}
         style={{ left: node.x, top: node.y, width: NODE_W, height: NODE_H, paddingBottom: LANE + 2, ...(level !== null && level > 0 && !selected ? { borderColor: loadColor(level) } : {}), background: level === null ? 'rgb(var(--c-slate-900))' : `linear-gradient(${loadColor(level, .16 + .3 * level)}, ${loadColor(level, .16 + .3 * level)}), rgb(var(--c-slate-900))` }}>
-        <p id={`${n}-title`} className="line-clamp-2 font-semibold leading-snug text-slate-100"><span id={`${n}-order`} className="mr-1 text-slate-400">{order}</span><span id={`${n}-name`}>{stage.name}</span>{stage.repeat && <span id={`${n}-repeat`} className="ml-1 font-normal text-blue-300" title="전체 호출 수 · 사용자 1명당 평균 호출 수">↻ {state.calls}회{perUser > 0 && ` · 1인 ${perUser.toFixed(1)}회`}</span>}</p>
+        <p id={`${n}-title`} className="line-clamp-2 font-semibold leading-snug text-slate-100"><span id={`${n}-order`} className="mr-1 text-slate-400">{section ? `${section.expanded ? '▾' : '▸'} ${section.first}–${section.last}` : order}</span><span id={`${n}-name`}>{stage.name}</span>{section && <span id={`${n}-section`} className="ml-1 font-normal text-blue-300">{section.count}단계 · {section.expanded ? '접기' : '펼치기'}</span>}{stage.repeat && <span id={`${n}-repeat`} className="ml-1 font-normal text-blue-300" title="전체 호출 수 · 사용자 1명당 평균 호출 수">↻ {state.calls}회{perUser > 0 && ` · 1인 ${perUser.toFixed(1)}회`}</span>}</p>
         <div id={`${n}-load`} className="mt-1 flex items-baseline justify-between" title={summary ? '실행 전체에서 이 단계 응답을 동시에 기다린 사용자 수의 최대값 · 1초 구간에 끝난 요청 수의 최대값' : '동시: 지금 이 단계 응답을 기다리는 서로 다른 가상 사용자 수 · 처리: 최근 1초에 끝난 요청 수'}>
           <span id={`${n}-users`} className="text-slate-300">{summary ? '최대 동시' : '동시'} <b id={`${n}-users-value`} className={`text-base ${state.users ? 'text-slate-50' : 'text-slate-400'}`}>{state.users}</b>명</span>
           <span id={`${n}-throughput`} className="text-slate-400">도달 <b id={`${n}-reached-value`} className="text-slate-200">{state.reached}</b> · {summary ? '최대 ' : ''}<b id={`${n}-throughput-value`} className="text-slate-200">{state.throughput}</b>/s</span>
@@ -176,6 +177,8 @@ export function FlowGuide({ style, view }: { style: TokenStyle; view: 'pipeline'
         sample={<svg id={`${g}-lines-example`} width={150} height={18}><path d="M4,6H60" style={{ stroke: 'rgb(var(--c-slate-600))' }} strokeWidth={1.5} /><path d="M80,6H140" style={{ stroke: 'rgb(var(--c-slate-600))' }} strokeWidth={1.5} strokeDasharray="6 6" /><path d="M80,14H140" style={{ stroke: 'rgb(var(--c-red-400))' }} strokeWidth={1.5} strokeDasharray="6 6" /></svg>} />}
       <GuideRow id={`${g}-repeat`} name="반복 단계" meaning="전체 호출 수 · 사용자 1명당 호출 수."
         sample={<span id={`${g}-repeat-example`} className="text-blue-300">↻ 67회 · 1인 6.7회</span>} />
+      <GuideRow id={`${g}-section`} name="구간" meaning="20단계를 넘는 TG에서 jmx의 Simple·If Controller 묶음. 하위 단계를 합산(평소 대비는 하위 단계 중 최대)하고, 누르면 펼치고 다시 누르면 접습니다."
+        sample={<span id={`${g}-section-example`} className="rounded border border-dashed border-slate-600 px-1.5 py-0.5 font-semibold text-slate-100"><span id={`${g}-section-example-order`} className="mr-1 text-slate-400">▸ 18–79</span>구간 이름 <span id={`${g}-section-example-count`} className="font-normal text-blue-300">62단계 · 펼치기</span></span>} />
       <GuideRow id={`${g}-badges`} name="비교 배지" meaning="테스트가 끝난 뒤 최종 결과로만 붙습니다."
         sample={<span id={`${g}-badges-example`} className="flex flex-wrap gap-1"><span id={`${g}-badge-error`} className="rounded bg-red-500/20 px-1 text-red-200">✖ 오류 1건 (10.0%)</span><span id={`${g}-badge-avg`} className="rounded bg-orange-500/20 px-1 text-orange-200">⏱ 평균 최대</span><span id={`${g}-badge-p95`} className="rounded bg-orange-500/20 px-1 text-orange-200">⚠ p95 최대</span></span>} />
       <GuideRow id={`${g}-completed`} name="실행 완료" meaning="기록 끝에서는 각 단계의 최대치(최대 동시·최대 처리·평소 대비 최대)를 보여 줍니다. 재생 위치를 옮기면 그 시점 값."
@@ -193,6 +196,7 @@ export function FlowGuide({ style, view }: { style: TokenStyle; view: 'pipeline'
 export default function FlowPipeline(props: {
   stages: StageDefinition[]; states: StepState[]; started: number; finished: number; plannedUsers: number; halts: Halt[]; selectedStage: string | null; focusRun: string | null;
   clock: PlaybackClock; candidates: Visit[]; previous: Map<string, number>; tokenStyle: TokenStyle; badges: Map<string, Badge[]>; summary: boolean; showTokens: boolean; onSelectStage: (id: string) => void; onSelectVisit: (visit: Visit) => void;
+  sections?: ReadonlyMap<string, SectionInfo>;
 }) {
   const host = useRef<HTMLDivElement>(null); const [width, setWidth] = useState(1100);
   useEffect(() => { const el = host.current; if (!el) return; const observer = new ResizeObserver(([entry]) => setWidth(Math.max(560, entry.contentRect.width))); observer.observe(el); return () => observer.disconnect(); }, []);
@@ -200,7 +204,7 @@ export default function FlowPipeline(props: {
   const stepIndex = new Map(props.stages.map((stage, index) => [stage.id, index]));
   const stepAverage = new Map(props.states.map(state => [state.stepId, state.averageMs]));
   return <div id="jlt-flow-pipeline" ref={host} className="relative overflow-x-auto" style={{ height }}>
-    <NodesLayer stages={props.stages} states={props.states} started={props.started} finished={props.finished} plannedUsers={props.plannedUsers} halts={props.halts} selectedStage={props.selectedStage} badges={props.badges} summary={props.summary} slots={slots} width={width} height={height} onSelectStage={props.onSelectStage} />
+    <NodesLayer stages={props.stages} states={props.states} started={props.started} finished={props.finished} plannedUsers={props.plannedUsers} halts={props.halts} selectedStage={props.selectedStage} badges={props.badges} summary={props.summary} slots={slots} width={width} height={height} sections={props.sections} onSelectStage={props.onSelectStage} />
     {props.showTokens && <TokensLayer clock={props.clock} candidates={props.candidates} previous={props.previous} stepIndex={stepIndex} stepAverage={stepAverage} halts={props.halts} slots={slots} width={width} height={height} style={props.tokenStyle} focusRun={props.focusRun} stages={props.stages} onSelectVisit={props.onSelectVisit} />}
   </div>;
 }

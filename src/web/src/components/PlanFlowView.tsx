@@ -10,8 +10,12 @@ import FlowPipeline, { FlowGuide, TRAVEL_MS, type TokenStyle } from './plan/Flow
 import ErrorSummary from './plan/ErrorSummary';
 import StepSummaryStrip from './plan/StepSummaryStrip';
 import StepHeatmap from './plan/StepHeatmap';
+import LoadView, { useViewKind, ViewKindSelect } from './plan/LoadView';
 import { aggregateReport, finalBadges, flowAt, scriptStepIds, stagesOf, stepPeaks, stepStates, timeSeries, type Badge, type Visit } from '../services/flowModel';
 import type { PlanFlow } from '../hooks/usePlanFlow';
+import { useFlowSections } from '../hooks/useFlowSections';
+import { useBaseline, useBaselineComparison } from '../hooks/useBaseline';
+import { BaselineControl, BaselineStepLine } from './plan/BaselineControl';
 
 /** Live mode draws this far behind the wall clock so that, given the Backend
  * Listener flush interval (1 s by default), a step's measured result has
@@ -106,9 +110,15 @@ export default function PlanFlowView({ flow }: { flow: PlanFlow }) {
   const [tab, setTab] = useState<(typeof tabs)[number][0]>('aggregate');
   const [flowTab, setFlowTab] = useState<(typeof flowTabs)[number][0]>('pipeline');
   const [tokenStyle, setTokenStyleState] = useState<TokenStyle>(readTokenStyle);
+  const [viewKind, setViewKind, autoKind] = useViewKind(plan.testPlan, group); const isLoad = viewKind === 'load';
+  useEffect(() => { if (isLoad && tab === 'users') setTab('aggregate'); }, [isLoad, tab]);
   const setTokenStyle = (next: TokenStyle) => { setTokenStyleState(next); try { localStorage.setItem(TOKEN_STYLE_KEY, next); } catch { /* storage unavailable */ } };
 
   const report = useMemo(() => aggregateReport(visits, stages, statCursor), [visits, stages, statCursor]);
+  // Baseline comparison (TASK-39): the viewed run is the selected stored run, or the live run.
+  const baseline = useBaseline();
+  const viewedRun = viewing ? flow.runs.find(run => run.id === viewing.id) ?? viewing : flow.runs.find(run => run.live);
+  const comparison = useBaselineComparison(baseline, group, report, viewedRun?.id ?? null);
   const byId = useMemo(() => new Map(visits.map(visit => [visit.id, visit])), [visits]);
   const flowState = useMemo(() => stepStates(visits, stages, statCursor), [visits, stages, statCursor]);
   const chartTo = range ? (mode === 'live' && !test.ended ? Math.max(range.max, statCursor) : range.max) : statCursor;
@@ -144,6 +154,8 @@ export default function PlanFlowView({ flow }: { flow: PlanFlow }) {
   const selectToken = useCallback((visit: Visit) => { setFocusRun(visit.correlationId); selectVisit(visit); }, [selectVisit]);
   /** Summary strip: select the step and bring its node into view (round-trip view: the canvas row). */
   const pickFromStrip = (id: string) => { setSelectedStage(id); document.querySelector(`[data-testid="step-node-${id}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }); };
+  // Long thread groups: the step flow and the summary strip show Simple/If Controller sections (services/stepGroups.ts).
+  const sectioned = useFlowSections({ group, stages, states: shownSteps, visits, cursor: statCursor, completed, candidates: tokenVisits, previous, halts: visibleHalts, badges, selectedStage, onSelectStage: selectStage, onPick: pickFromStrip });
   /** Jump to the previous/next request start and select that sample (pauses). */
   const step = (direction: 1 | -1) => {
     const arrival = (visit: Visit) => visit.start + Math.min(TRAVEL_MS, visit.end === null ? TRAVEL_MS : (visit.end - visit.start) / 2);
@@ -173,9 +185,11 @@ export default function PlanFlowView({ flow }: { flow: PlanFlow }) {
         <div id="jlt-sources" className="flex flex-wrap items-center gap-1.5">
           <select id="jlt-run-select" aria-label="실행 기록" value={viewing?.id ?? ''} onChange={event => { event.currentTarget.blur(); void flow.selectRun(event.target.value || null); }} className="max-w-[220px] rounded-lg border border-slate-600 bg-slate-800 px-2 py-1 text-xs">
             <option id="jlt-run-option-live" value="">● 실시간 (현재 실행)</option>
-            {flow.runs.map(run => <option key={run.id} id={`jlt-run-option-${run.id}`} value={run.id}>{timeOfDay(run.startedAt)} · {run.samples}건{run.errors ? ` · 오류 ${run.errors}` : ''}{run.live ? ' (현재)' : ''}</option>)}
+            {flow.runs.map(run => <option key={run.id} id={`jlt-run-option-${run.id}`} value={run.id}>{timeOfDay(run.startedAt)} · {run.samples}건{run.errors ? ` · 오류 ${run.errors}` : ''}{run.live ? ' (현재)' : ''}{run.id === baseline.info?.id ? ' · 기준' : ''}</option>)}
           </select>
+          <BaselineControl baseline={baseline} targetId={viewedRun?.id ?? null} targetRunning={test.started && !test.ended} />
           {plan.threadGroups.length > 1 && <select id="jlt-thread-group-select" aria-label="Thread Group" value={group.id} onChange={event => { event.currentTarget.blur(); setGroupId(event.target.value); setSelectedStage(null); setFocusRun(null); }} className="max-w-[220px] rounded-lg border border-slate-600 bg-slate-800 px-2 py-1 text-xs">{plan.threadGroups.map(item => <option key={item.id} id={`jlt-thread-group-option-${item.id}`} value={item.id}>{item.name}</option>)}</select>}
+          <ViewKindSelect kind={viewKind} auto={autoKind} onChange={setViewKind} />
           <PlanUpload onUpload={flow.uploadPlan} />
         </div>
       </header>
@@ -199,7 +213,7 @@ export default function PlanFlowView({ flow }: { flow: PlanFlow }) {
           <p id="jlt-strip-title" className="text-slate-300"><b id="jlt-strip-title-text" className="text-slate-100">전체 단계 요약</b><span id="jlt-strip-key" className="ml-3 inline-flex items-center gap-2 align-middle text-slate-400" title="칸을 누르면 그 단계로 이동합니다"><span id="jlt-strip-key-number" className="inline-flex items-center gap-1"><b id="jlt-strip-key-number-sample" className="rounded border border-slate-700 bg-slate-900 px-1 text-slate-50">44</b>{completed ? '최대 처리량 req/s' : '처리량 req/s'}</span><span id="jlt-strip-key-color" className="inline-flex items-center gap-0.5">{[0, .5, 1].map(level => <span key={level} id={`jlt-strip-key-color-${String(level).replace('.', '_')}`} className="inline-block h-3 w-4 rounded-sm" style={{ background: loadColor(level, .3 + .4 * level) }} />)}<span id="jlt-strip-key-color-label" className="ml-1">평소 대비 느려짐</span></span><span id="jlt-strip-key-error" className="inline-flex items-center gap-1"><span id="jlt-strip-key-error-dot" className="inline-block h-1.5 w-1.5 rounded-full bg-red-400" />오류</span></span></p>
           {selectedVisitId && byId.get(selectedVisitId) && <StepLabel visit={byId.get(selectedVisitId)!} name={stepName(byId.get(selectedVisitId)!.stepId)} />}
         </div>
-        <StepSummaryStrip stages={stages} states={shownSteps} summary={completed} selectedStage={selectedStage} onPick={pickFromStrip} />
+        <StepSummaryStrip stages={sectioned.stages} states={sectioned.states} summary={completed} selectedStage={sectioned.selectedStage} sections={sectioned.sections} onPick={sectioned.onPick} />
       </section>
     </div>
     <section id="jlt-notices" className="mx-auto max-w-7xl space-y-2 px-4 py-3 lg:px-8">
@@ -214,7 +228,8 @@ export default function PlanFlowView({ flow }: { flow: PlanFlow }) {
     <section id="jlt-main" className="mx-auto max-w-7xl space-y-3 px-4 pb-4 lg:px-8">
       {series && range && <TimeSeriesCharts points={series.points} from={range.min} to={chartTo} cursor={statCursor} stepLabel={selectedStage ? stepName(selectedStage) : null} onSeek={seek} />}
       <ErrorSummary visits={visits} stages={stages} cursor={statCursor} onSelect={visit => { setSelectedStage(visit.stepId); selectToken(visit); }} />
-      <div id="jlt-flow" className="rounded-2xl border border-slate-700 bg-slate-900/80 p-3 sm:p-4">
+      {isLoad && (range ? <LoadView group={group} visits={visits} excluded={scripts} from={range.min} to={chartTo} cursor={statCursor} onSeek={seek} /> : <p id="jlt-load-empty" className="text-sm text-slate-400">아직 기록이 없습니다.</p>)}
+      {!isLoad && <div id="jlt-flow" className="rounded-2xl border border-slate-700 bg-slate-900/80 p-3 sm:p-4">
         <div id="jlt-flow-header" className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <div id="jlt-flow-heading-row" className="flex flex-wrap items-center gap-3"><h2 id="jlt-flow-heading" className="text-base font-bold text-slate-100">업무 흐름</h2>
             <div id="jlt-flow-tabs" role="tablist" aria-label="업무 흐름 보기" className="inline-flex rounded-xl border border-slate-600 bg-slate-950 p-1">{flowTabs.map(([id, label, hint]) => <button key={id} id={`jlt-flow-tab-${id}`} role="tab" aria-selected={flowTab === id} onClick={() => setFlowTab(id)} className={`rounded-lg px-4 py-1.5 text-left transition-colors ${flowTab === id ? 'bg-blue-500 text-white shadow' : 'text-slate-300 hover:bg-slate-800'}`}><span id={`jlt-flow-tab-${id}-label`} className="block text-sm font-semibold">{label}</span><span id={`jlt-flow-tab-${id}-hint`} className={`block text-[11px] ${flowTab === id ? 'text-white/80' : 'text-slate-500'}`}>{hint}</span></button>)}</div></div>
@@ -223,18 +238,19 @@ export default function PlanFlowView({ flow }: { flow: PlanFlow }) {
         </div>
         <FlowGuide style={tokenStyle} view={flowTab} />
         {flowTab === 'pipeline' ? <>
-          <FlowPipeline stages={stages} states={shownSteps} summary={completed} started={flowState.started} finished={flowState.finished} plannedUsers={plannedUsers} halts={visibleHalts} showTokens={!completed} selectedStage={selectedStage} focusRun={focusRun} clock={playback} candidates={tokenVisits} previous={previous} tokenStyle={tokenStyle} badges={badges} onSelectStage={selectStage} onSelectVisit={selectToken} />
+          <FlowPipeline stages={sectioned.stages} states={sectioned.states} summary={completed} started={flowState.started} finished={flowState.finished} plannedUsers={plannedUsers} halts={sectioned.halts} showTokens={!completed} selectedStage={sectioned.selectedStage} focusRun={focusRun} clock={playback} candidates={sectioned.candidates} previous={sectioned.previous} tokenStyle={tokenStyle} badges={sectioned.badges} sections={sectioned.sections} onSelectStage={sectioned.onSelectStage} onSelectVisit={selectToken} />
         </> : <RoundTripView badges={badges} users={roundTripUsers} slowdowns={roundTripSlowdowns} summary={completed} playback={playback} candidates={tokenVisits} stages={stages} metrics={roundTripMetrics} loadSettings={{ virtualUsers: plannedUsers, rampUpSeconds: group.rampUpSeconds ?? undefined, loops: group.loops ?? undefined, durationSeconds: group.durationSeconds ?? undefined, journeys: flowState.started, requests: report.total.samples }} selectedStage={selectedStage} focusRun={focusRun} onSelectStage={id => selectStage(id)} onSelectVisit={visitId => { const visit = byId.get(visitId); if (visit) selectToken(visit); }} />}
-      </div>
+      </div>}
     </section>
     {selectedRow && <section id="jlt-selected-step-section" className="mx-auto max-w-7xl px-4 pb-3 lg:px-8"><div id="jlt-selected-step" className="rounded-xl border border-slate-400/40 bg-slate-900 p-4 text-sm"><div id="jlt-selected-step-header" className="flex items-start justify-between gap-3"><div id="jlt-selected-step-heading"><p id="jlt-selected-step-endpoint" className="text-xs text-slate-400">{stages.find(stage => stage.id === selectedStage)?.endpoint}</p><h3 id="jlt-selected-step-name" className="mt-1 font-bold">{stepName(selectedStage!)}</h3></div><button id="jlt-selected-step-close" onClick={() => setSelectedStage(null)} className="text-slate-400 hover:text-slate-100">✕</button></div>
-      <p id="jlt-selected-step-stats" className="mt-2 text-slate-300">샘플 {selectedRow.samples}건 · 평균 {Math.round(selectedRow.averageMs)} ms · 중앙값 {Math.round(selectedRow.medianMs)} · 90% {Math.round(selectedRow.p90Ms)} · 95% {Math.round(selectedRow.p95Ms)} · 최소 {Math.round(selectedRow.minMs)} · 최대 {Math.round(selectedRow.maxMs)} · <span id="jlt-selected-step-errors" className={selectedRow.errorPct ? 'text-red-300' : ''}>오류 {selectedRow.errorPct.toFixed(2)}%</span></p></div></section>}
+      <p id="jlt-selected-step-stats" className="mt-2 text-slate-300">샘플 {selectedRow.samples}건 · 평균 {Math.round(selectedRow.averageMs)} ms · 중앙값 {Math.round(selectedRow.medianMs)} · 90% {Math.round(selectedRow.p90Ms)} · 95% {Math.round(selectedRow.p95Ms)} · 최소 {Math.round(selectedRow.minMs)} · 최대 {Math.round(selectedRow.maxMs)} · <span id="jlt-selected-step-errors" className={selectedRow.errorPct ? 'text-red-300' : ''}>오류 {selectedRow.errorPct.toFixed(2)}%</span></p>
+      {comparison && <BaselineStepLine comparison={comparison.rows.get(selectedRow.stepId) ?? { kind: 'none' }} partial={!completed} />}</div></section>}
     <section id="jlt-tables-section" className="mx-auto max-w-7xl px-4 pb-8 lg:px-8"><div id="jlt-tables" className="rounded-2xl border border-slate-700 bg-slate-900/80 p-3 sm:p-5">
-      <div id="jlt-tabs-bar" className="mb-3 flex gap-1 border-b border-slate-700">{tabs.map(([id, label]) => <button key={id} id={`jlt-tab-${id}`} onClick={() => setTab(id)} className={`-mb-px border-b-2 px-3 py-2 text-sm ${tab === id ? 'border-blue-400 font-semibold text-slate-50' : 'border-transparent text-slate-400 hover:text-slate-200'}`}>{label}</button>)}</div>
-      {tab === 'aggregate' && <AggregateReport rows={report.rows} total={report.total} selectedStage={selectedStage} onSelectStage={selectStage} />}
+      <div id="jlt-tabs-bar" className="mb-3 flex gap-1 border-b border-slate-700">{tabs.filter(([id]) => !(isLoad && id === 'users')).map(([id, label]) => <button key={id} id={`jlt-tab-${id}`} onClick={() => setTab(id)} className={`-mb-px border-b-2 px-3 py-2 text-sm ${tab === id ? 'border-blue-400 font-semibold text-slate-50' : 'border-transparent text-slate-400 hover:text-slate-200'}`}>{label}</button>)}</div>
+      {tab === 'aggregate' && <AggregateReport rows={report.rows} total={report.total} selectedStage={selectedStage} onSelectStage={selectStage} comparison={comparison} partial={!completed} />}
       {tab === 'tree' && <ResultsTree visits={visits} stages={stages} origin={range?.min ?? 0} cursor={statCursor} stageFilter={selectedStage} onStageFilter={setSelectedStage} selected={selectedVisitId ? byId.get(selectedVisitId) ?? null : null} onSelect={visit => setSelectedVisitId(visit.id)} onSeek={pauseAt} focusRun={focusRun} onFocusRun={setFocusRun} />}
       {tab === 'heatmap' && (range ? <StepHeatmap visits={visits} stages={stages} from={range.min} to={chartTo} cursor={statCursor} selectedStage={selectedStage} onPick={(id, time) => { setSelectedStage(id); pauseAt(time); }} /> : <p id="jlt-heatmap-empty" className="text-sm text-slate-400">아직 기록이 없습니다.</p>)}
-      {tab === 'users' && (range ? <UserTimeline visits={visits} stages={stages} range={range} cursor={statCursor} selectedStage={selectedStage} focusRun={focusRun} onFocusRun={setFocusRun} onSelect={selectVisit} onSeek={seek} /> : <p id="jlt-user-timeline-empty" className="text-sm text-slate-400">아직 기록이 없습니다.</p>)}
+      {tab === 'users' && !isLoad && (range ? <UserTimeline visits={visits} stages={stages} range={range} cursor={statCursor} selectedStage={selectedStage} focusRun={focusRun} onFocusRun={setFocusRun} onSelect={selectVisit} onSeek={seek} /> : <p id="jlt-user-timeline-empty" className="text-sm text-slate-400">아직 기록이 없습니다.</p>)}
     </div></section>
   </main>;
 }

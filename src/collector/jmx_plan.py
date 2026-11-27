@@ -3,7 +3,9 @@
 Only enabled elements are kept. Each sampler becomes one step in tree order, so
 two samplers with the same label stay two distinct steps. Samplers inside a
 loop are marked ``repeat`` and list their enclosing loops, outermost first, in
-``loopScopes`` so a multi-step loop body can be followed back to its start. Elements outside the supported set are reported as
+``loopScopes`` so a multi-step loop body can be followed back to its start. The enclosing Simple and
+If Controllers are listed the same way in ``groups`` ({id, name}) so a long flow can be folded into
+sections. Elements outside the supported set are reported as
 warnings instead of being guessed at; how a supported element is shown is
 reported as a notice.
 
@@ -11,7 +13,8 @@ A Transaction Controller follows what JMeter reports to listeners: with
 "Generate parent sample" only the transaction sample arrives, so it becomes one
 step; without it the children arrive as usual plus a summary sample under the
 transaction's name, which is listed in ``ignoredLabels`` and kept out of the flow.
-Samplers other than HTTP are steps marked ``script`` (kept out of the overall KPIs).
+Samplers that never call a server (JSR223, BeanShell, Debug, Dummy) are steps marked
+``script`` (kept out of the overall KPIs); request samplers such as JDBC or TCP count like HTTP.
 """
 from __future__ import annotations
 
@@ -24,6 +27,8 @@ LOOP_CONTROLLERS = {"LoopController", "WhileController", "ForeachController"}
 # Controllers whose children run in order exactly once per pass.
 TRANSPARENT_CONTROLLERS = {"GenericController", "IfController"}
 LISTENER_CLASS = "io.axtutorlog.jmeter.backend.EventCollectorBackendListener"
+# Samplers that compute locally instead of calling a server; kept out of the overall KPIs.
+SCRIPT_SAMPLERS = {"JSR223Sampler", "BeanShellSampler", "DebugSampler", "DummySampler"}
 # Elements that never produce a sample and do not change the step order.
 NON_SAMPLE_TAGS = {
     "TestAction", "HeaderManager", "CookieManager", "CacheManager", "AuthManager", "DNSCacheManager",
@@ -88,21 +93,23 @@ def _thread_group(element: ET.Element) -> dict:
     }
 
 
-def _sampler_step(element: ET.Element, scopes: tuple[str, ...]) -> dict:
+def _sampler_step(element: ET.Element, scopes: tuple[str, ...], groups: tuple[dict, ...]) -> dict:
     props = _props(element)
     return {
         "label": element.get("testname", ""),
         "method": props.get("HTTPSampler.method", "") if element.tag == "HTTPSamplerProxy" else "",
         "path": props.get("HTTPSampler.path", "") if element.tag == "HTTPSamplerProxy" else "",
         "sampler": element.tag,
-        # Not an HTTP call (e.g. a JSR223 setup script): shown as a step, kept out of the overall KPIs.
-        "script": element.tag not in ("HTTPSamplerProxy", "TransactionController"),
+        # No server call (e.g. a JSR223 setup script): shown as a step, kept out of the overall KPIs.
+        "script": element.tag.rsplit(".", 1)[-1] in SCRIPT_SAMPLERS,
         "repeat": bool(scopes),
         "loopScopes": list(scopes),
+        "groups": [dict(item) for item in groups],
     }
 
 
-def _collect(hash_tree: ET.Element, group: dict, scopes: tuple[str, ...], messages: dict, loop_ids) -> None:
+def _collect(hash_tree: ET.Element, group: dict, scopes: tuple[str, ...], messages: dict, loop_ids,
+             sections: tuple[dict, ...], section_ids) -> None:
     warnings, notices = messages["warnings"], messages["notices"]
     for element, subtree in _pairs(hash_tree):
         if not _enabled(element):
@@ -110,39 +117,41 @@ def _collect(hash_tree: ET.Element, group: dict, scopes: tuple[str, ...], messag
         tag = element.tag
         name = element.get("testname", "")
         if tag.endswith("Sampler") or tag.endswith("SamplerProxy"):
-            group["steps"].append(_sampler_step(element, scopes))
-            if tag != "HTTPSamplerProxy":
-                notices.append(f"{group['name']}: HTTP가 아닌 Sampler '{name}'({tag})는 단계로 표시하되 KPI·전체 집계에서는 제외합니다.")
+            step = _sampler_step(element, scopes, sections)
+            group["steps"].append(step)
+            if step["script"]:
+                notices.append(f"{group['name']}: 서버를 호출하지 않는 Sampler '{name}'({tag})는 '스크립트' 단계로 표시하고 KPI·전체 집계에서는 제외합니다.")
             if "${" in name:
                 warnings.append(f"{group['name']}: Sampler 이름에 변수가 있어 실행 결과와 짝지을 수 없습니다: '{name}'")
             continue
         if tag == "TransactionController":
             if _props(element).get("TransactionController.parent") == "true":
                 # JMeter reports only the transaction sample; its children never reach the listener.
-                group["steps"].append(_sampler_step(element, scopes))
+                group["steps"].append(_sampler_step(element, scopes, sections))
                 notices.append(f"{group['name']}: 트랜잭션 '{name}'은 부모 샘플만 전송되므로 하위 요청을 묶어 한 단계로 표시합니다.")
             else:
                 group["ignoredLabels"].append(name)
                 notices.append(f"{group['name']}: 트랜잭션 '{name}'의 하위 요청을 단계로 표시하고, 합계 샘플은 흐름에서 제외합니다.")
                 if subtree is not None:
-                    _collect(subtree, group, scopes, messages, loop_ids)
+                    _collect(subtree, group, scopes, messages, loop_ids, sections, section_ids)
             continue
         if tag in LOOP_CONTROLLERS:
             loops = _number(_props(element).get("LoopController.loops"))
             repeats = tag != "LoopController" or loops is None or loops != 1
             nested = scopes + (f"l{next(loop_ids)}",) if repeats else scopes
             if subtree is not None:
-                _collect(subtree, group, nested, messages, loop_ids)
+                _collect(subtree, group, nested, messages, loop_ids, sections, section_ids)
             continue
         if tag in TRANSPARENT_CONTROLLERS:
             if subtree is not None:
-                _collect(subtree, group, scopes, messages, loop_ids)
+                inner = sections + ({"id": f"g{next(section_ids)}", "name": name},)
+                _collect(subtree, group, scopes, messages, loop_ids, inner, section_ids)
             continue
         if tag in NON_SAMPLE_TAGS:
             continue
         warnings.append(f"{group['name']}: 지원하지 않는 요소 '{name}'({tag})는 순서대로 펼쳐 표시합니다.")
         if subtree is not None:
-            _collect(subtree, group, scopes, messages, loop_ids)
+            _collect(subtree, group, scopes, messages, loop_ids, sections, section_ids)
 
 
 def parse_jmx(data: bytes | str) -> dict:
@@ -174,7 +183,7 @@ def parse_jmx(data: bytes | str) -> dict:
                 continue
             group = _thread_group(element)
             if subtree is not None:
-                _collect(subtree, group, (), messages, itertools.count(1))
+                _collect(subtree, group, (), messages, itertools.count(1), (), itertools.count(1))
             if not group["steps"]:
                 continue
             group["id"] = f"tg{len(groups) + 1}"

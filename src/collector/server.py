@@ -209,6 +209,15 @@ def snapshot() -> dict:
             "recordedCount": len(all_events), "loadSettings": LOAD_SETTINGS, "plan": TRACKER.plan}
 
 
+def baseline_info() -> dict | None:
+    """The baseline run's times and plan name (call with LOCK held)."""
+    run_id = RUNS.baseline()
+    if run_id is None:
+        return None
+    meta = RUNS.meta(run_id)
+    return {key: meta.get(key) for key in ("id", "startedAt", "endedAt", "testPlan")}
+
+
 def reset_recording() -> None:
     """Empty the live view; stored runs are kept and the next event opens a new run."""
     with LOCK:
@@ -311,6 +320,24 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, SyntaxError) as exc:
                 self.send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
             return
+        if path == "/api/baseline":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                value = json.loads(self.rfile.read(length))
+                if not isinstance(value, dict) or not isinstance(value.get("id"), str):
+                    raise ValueError("Expected {\"id\": \"<run id>\"}.")
+            except (ValueError, json.JSONDecodeError) as exc:
+                self.send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST); return
+            with LOCK:
+                running = RUNS.current is not None and RUNS.current["id"] == value["id"] and RUNS.current.get("endedAt") is None
+                if running:
+                    self.send_json({"error": "A running test cannot be the baseline."}, HTTPStatus.CONFLICT); return
+                try:
+                    RUNS.set_baseline(value["id"])
+                except KeyError:
+                    self.send_json({"error": "Unknown run."}, HTTPStatus.NOT_FOUND); return
+                body = {"baseline": baseline_info()}
+            self.send_json(body); return
         if path != "/events":
             self.send_error(404); return
         try:
@@ -327,6 +354,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
 
     def do_DELETE(self):
+        if self.route() == "/api/baseline":
+            with LOCK: RUNS.set_baseline(None)
+            self.send_json({"baseline": None}); return
         if self.route() != "/api/plan":
             self.send_error(404); return
         with TRACKER_LOCK:
@@ -346,6 +376,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/runs":
             with LOCK: runs = RUNS.summaries()
             self.send_json({"runs": runs}); return
+        if path == "/api/baseline":
+            with LOCK: body = {"baseline": baseline_info()}
+            self.send_json(body); return
         if path.startswith("/api/runs/"):
             run_id = path.rsplit("/", 1)[1]
             with LOCK:

@@ -3,7 +3,8 @@
 Each run directory holds ``meta.json`` (times and the .jmx plan that was
 registered when the run started) and ``events.ndjson`` (collector events).
 A new run starts on the listener's test-started marker; older runs beyond
-``keep`` are deleted.
+``keep`` are deleted. One run can be marked as the baseline (``baseline.json``
+in the root); it is kept outside that limit until it is cleared.
 """
 from __future__ import annotations
 
@@ -31,7 +32,8 @@ class RunStore:
         self.current = {"id": run_id, "startedAt": timestamp, "endedAt": None,
                         "testPlan": (plan or {}).get("testPlan", ""), "plan": plan}
         self._write_meta(self.current)
-        for old in self.ids()[self.keep:]:
+        baseline = self.baseline()
+        for old in [run_id for run_id in self.ids() if run_id != baseline][self.keep:]:
             shutil.rmtree(self._dir(old), ignore_errors=True)
         return self.current
 
@@ -75,13 +77,32 @@ class RunStore:
 
     def summaries(self) -> list[dict]:
         rows = []
+        baseline = self.baseline()
         for run_id in self.ids():
             meta = self.meta(run_id)
             measured = [e for e in self.events(run_id) if e.get("phase") in ("completed", "aborted")]
             rows.append({key: meta.get(key) for key in ("id", "startedAt", "endedAt", "testPlan")}
                         | {"samples": len(measured), "errors": sum(1 for e in measured if e.get("phase") == "aborted"),
-                           "live": self.current is not None and self.current["id"] == run_id})
+                           "live": self.current is not None and self.current["id"] == run_id,
+                           "baseline": run_id == baseline})
         return rows
+
+    def baseline(self) -> str | None:
+        """Id of the baseline run, or None (none set, or its directory is gone)."""
+        try:
+            run_id = json.loads((self.root / "baseline.json").read_text(encoding="utf-8"))["id"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        return run_id if run_id in self.ids() else None
+
+    def set_baseline(self, run_id: str | None) -> None:
+        """Mark a stored run as the baseline (KeyError if unknown); None clears it."""
+        if run_id is None:
+            (self.root / "baseline.json").unlink(missing_ok=True)
+            return
+        if run_id not in self.ids():
+            raise KeyError(run_id)
+        (self.root / "baseline.json").write_text(json.dumps({"id": run_id}), encoding="utf-8")
 
     def resume_latest(self) -> list[dict]:
         """On collector start, keep the newest run as the current recording."""
