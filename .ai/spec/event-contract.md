@@ -34,7 +34,7 @@
 | --- | --- |
 | `GET /stream` (SSE) | 연결 직후 `snapshot` 한 번, 이후 `event: batch`(이벤트 배열, 묶어서 전송), 화면이 밀리면 `event: resync`(전체 재로딩 지시, 이벤트는 버리지 않음) |
 | `GET /api/recording` | 현재 실행 기록의 이벤트 전체 |
-| `GET /api/plan`, `POST /api/plan`(본문 `.jmx`), `DELETE /api/plan` | 등록된 계획 조회·등록·해제 |
+| `GET /api/plan`, `POST /api/plan`(본문 `.jmx`), `DELETE /api/plan` | 등록된 계획 조회·등록·해제. 계획은 `testPlan`, `threadGroups[]`(단계 `steps[]`: `label`·`method`·`path`·`sampler`·`script`(비HTTP 여부)·`repeat`·`loopScopes`, 흐름에서 뺄 트랜잭션 합계 샘플 이름 `ignoredLabels[]`), `warnings[]`(결과에 영향), `notices[]`(표시 방식 안내). `POST /api/plan`으로 등록한 계획에만 `listener: {found, collectorUrl}`(활성 `EventCollectorBackendListener` 여부)가 붙는다 |
 | `GET /api/runs`, `GET /api/runs/<id>` | 최근 실행 기록 목록(시각·건수·오류), 기록 하나(당시 계획 + 이벤트) |
 | `POST /api/reset` | 실시간 이벤트를 비우고 현재 기록과의 연결을 끊음(파일·계획 유지) |
 

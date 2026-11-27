@@ -115,7 +115,8 @@ docker compose up -d --build
 - 화면 상단 **쓰레드 속성** 표에 Thread Group 설정(사용자 수, Ramp-up, 루프, 동일 사용자, 생성 지연, 생명주기, 지속 시간, 시작 지연, 오류 시 동작)과 그 의미, 이번 실행의 실측값을 함께 보여 줍니다.
 - 재생 속도는 0.05×~2×(기본 0.25×)이고, ←/→ 키로 요청 하나씩 넘겨 볼 수 있습니다. 실시간 모드는 실제 시간으로 흐르며 속도 설정은 재생에만 적용됩니다.
 - 단계 노드·점에 마우스를 올리면 상세가 보이고, 클릭하면 단계 선택·사용자 여정 강조가 됩니다. 아래 탭에서 **집계 보고서**(JMeter Aggregate Report와 같은 항목), **결과 트리**(샘플 목록·상세, 행 클릭 시 그 시점으로 이동), **사용자 타임라인**, **단계×시간 히트맵**(행 = 단계, 열 = 시간 구간, 동시 사용자·처리량·1회 평균 응답시간·오류 중 선택, 칸 클릭 시 그 시점·단계로 이동)을 볼 수 있습니다. 요청·응답 본문과 헤더는 개인정보가 포함될 수 있어 수집하지 않습니다.
-- 지원 요소: HTTP Sampler, Loop/If Controller, Flow Control Action. 그 외 요소는 화면에 경고로 표시합니다.
+- 지원 요소: HTTP Sampler, Loop·While·ForEach·If·Simple Controller, Transaction Controller(부모 샘플 생성 켬 = 한 단계, 끔 = 하위 요청을 단계로), Flow Control Action. HTTP가 아닌 Sampler(JSR223 등)는 '스크립트' 단계로 그리고 KPI·전체 집계에서 뺍니다. 지원하지 않는 요소·플러그인 Thread Group은 **경고**, 표시 방식 안내는 **정보**로 화면에 보입니다.
+- **jmx 선택**으로 등록한 jmx에 활성 리스너(`EventCollectorBackendListener`)가 없으면, 실행해도 결과가 들어오지 않는다는 빨간 안내와 추가 방법을 보여 줍니다.
 
 btoc 구조(중복 라벨, CSV 반복 루프, 다중 Thread Group, stoptest)를 재현한 검증용 예제는 [tests/e2e/btoc-like/run.sh](tests/e2e/btoc-like/run.sh)입니다(`./run.sh continue` 또는 `./run.sh stoptest`).
 
@@ -132,7 +133,7 @@ collector는 기본적으로 loopback 데이터만 받습니다. 인증, TLS, �
 - `src/collector/` — Python 표준 라이브러리 기반 collector, jmx 해석(`jmx_plan.py`), 흐름 복원(`flow_tracker.py`), 실행 기록(`run_store.py`).
 - `src/web/` — NetViz에서 파생된 React/Vite 화면.
 - `tests/collector/` — collector 단위 테스트(`python3 -m unittest discover -s tests/collector`).
-- `tests/web/` — 화면 계산 로직(평소 대비·완료 상태 최대치) 테스트(`src/web`에서 `npm test`).
+- `tests/web/` — 화면 계산 로직(평소 대비·완료 상태 최대치·스크립트 단계 KPI 제외) 테스트(`src/web`에서 `npm test`).
 - `tests/e2e/` — 7단계 mock API 흐름(`checkout-flow/`), btoc 구조 검증 예제(`btoc-like/`), 리스너 단독 검증(`listener/`).
 - `logs/` — collector 로그, E2E 실행 로그·JTL(Git 제외).
 
