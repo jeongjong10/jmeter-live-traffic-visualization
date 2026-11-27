@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PlanThreadGroup, SeriesPoint, Visit } from '../../services/flowModel';
-import { isLoadGroup, LOAD_MAX_STEPS, loadSeries, plannedCurve, plannedUsersAt, responseHistogram, saturationPoint, SAT_P95_FLOOR_MS, SAT_P95_RISE, SAT_THROUGHPUT_SHARE, userLevels, type HistBin, type Saturation, type UserLevel } from '../../services/loadModel';
+import { isLoadGroup, LOAD_MAX_STEPS, loadSeries, plannedCurve, plannedUsersAt, responseHistogram, saturationPoint, SAT_P95_FLOOR_MS, SAT_P95_RISE, SAT_THROUGHPUT_SHARE, userLevels, type HistBin, type UserLevel } from '../../services/loadModel';
 
 export type ViewKind = 'flow' | 'load';
 /** Per browser: test plan + Thread Group name → the kind the viewer picked when it differs from the auto judgement. */
@@ -48,14 +48,12 @@ export default function LoadView({ group, visits, excluded, from, to, cursor, on
   // The axis covers the planned duration so a running test fills it from the left.
   const axisEnd = Math.max(to, group.durationSeconds ? from + group.durationSeconds * 1000 : to);
   const series = useMemo(() => loadSeries(visits, from, axisEnd, cursor, excluded), [visits, from, axisEnd, cursor, excluded]);
-  const levels = useMemo(() => userLevels(series.points), [series]);
-  const saturation = useMemo(() => saturationPoint(levels), [levels]);
   const histogram = useMemo(() => responseHistogram(visits, cursor, excluded), [visits, cursor, excluded]);
   return <section id="jlt-load" className="rounded-2xl border border-slate-700 bg-slate-900/80 p-3 sm:p-4">
     <div id="jlt-load-header" className="mb-2 flex flex-wrap items-baseline gap-x-3"><h2 id="jlt-load-heading" className="text-base font-bold text-slate-100">부하 보기</h2><p id="jlt-load-desc" className="text-xs text-slate-400">같은 요청을 정해진 시간 동안 반복하는 부하형 Thread Group입니다. 업무 흐름 대신 부하 곡선·포화 지점·응답시간 분포를 봅니다. 재생 위치까지의 데이터로 그립니다.</p></div>
     <div id="jlt-load-grid" className="grid gap-3 lg:grid-cols-2">
       <LoadCurve group={group} points={series.points} bucketMs={series.bucketMs} from={from} axisEnd={axisEnd} cursor={cursor} onSeek={onSeek} />
-      <Scalability levels={levels} saturation={saturation} />
+      <ScalabilityChart id="jlt-load-scalability" points={series.points} />
       <Histogram bins={histogram.bins} total={histogram.total} p50={histogram.p50} p95={histogram.p95} />
     </div>
   </section>;
@@ -91,15 +89,21 @@ function LoadCurve({ group, points, bucketMs, from, axisEnd, cursor, onSeek }: {
 
 const SAT_RULE = `포화 지점 = 처리량이 관측된 최대 처리량의 ${SAT_THROUGHPUT_SHARE * 100}%에 처음 도달한 활성 사용자 수. 그보다 많은 사용자 수가 관측되고, 가장 많은 사용자 수에서 p95가 그 지점의 ${SAT_P95_RISE}배 이상(${SAT_P95_FLOOR_MS}ms 미만은 ${SAT_P95_FLOOR_MS}ms로 봄)일 때만 포화로 표시합니다. 같은 활성 사용자 수였던 시간 구간들의 평균을 씁니다.`;
 
-function Scalability({ levels, saturation }: { levels: UserLevel[]; saturation: Saturation | null }) {
+/**
+ * Users vs throughput·p95 with the saturation point (JMeter "vs Threads" graphs). The one chart for both the load screen
+ * and the over-time chart list; `id` is the element id prefix of the place it is shown.
+ */
+export function ScalabilityChart({ id: root, points }: { id: string; points: SeriesPoint[] }) {
   const [ref, width] = useWidth();
+  const levels = useMemo(() => userLevels(points), [points]);
+  const saturation = useMemo(() => saturationPoint(levels), [levels]);
   const panelW = Math.max(160, (width - 12) / 2); const maxUsers = niceCeil(Math.max(1, ...levels.map(level => level.users)));
   const panel = (id: 'throughput' | 'p95', title: string, color: string, pick: (level: UserLevel) => number | null, format: (value: number) => string) => {
     const rows = levels.map(level => ({ users: level.users, value: pick(level) })).filter((row): row is { users: number; value: number } => row.value !== null);
     const max = niceCeil(Math.max(0, ...rows.map(row => row.value)));
     const plotW = panelW - PAD.left - PAD.right; const plotH = HEIGHT - PAD.top - PAD.bottom;
     const x = (users: number) => PAD.left + users / maxUsers * plotW; const y = (value: number) => PAD.top + plotH - value / max * plotH;
-    const c = `jlt-load-scalability-${id}`;
+    const c = `${root}-${id}`;
     return <div id={c}><p id={`${c}-title`} className="mb-1 text-[11px] text-slate-400">{title}</p>
       <svg id={`${c}-plot`} width={panelW} height={HEIGHT} role="img" aria-label={title}>
         <YGrid max={max} width={panelW} y={y} />
@@ -109,10 +113,10 @@ function Scalability({ levels, saturation }: { levels: UserLevel[]; saturation: 
         {rows.map(row => <circle key={row.users} id={`${c}-point-${row.users}`} cx={x(row.users)} cy={y(row.value)} r={3.5} style={{ fill: color }}><title>{`활성 사용자 ${row.users}명 → ${format(row.value)}`}</title></circle>)}
       </svg></div>;
   };
-  return <div ref={ref} id="jlt-load-scalability" className="rounded-xl border border-slate-700 bg-slate-900 p-3">
-    <p id="jlt-load-scalability-title" className="text-xs text-slate-400" title={SAT_RULE}>사용자 수 대비 처리량·p95 (포화 지점)<span id="jlt-load-scalability-info" className="ml-1 cursor-help text-slate-500">ⓘ</span></p>
-    <p id="jlt-load-saturation" className={`mt-1 text-sm font-semibold ${saturation ? 'text-red-300' : 'text-slate-300'}`}>{levels.length < 2 ? '활성 사용자 수가 두 가지 이상 관측되면 그려집니다.' : saturation ? `포화 지점 ${saturation.users}명 · 처리량 ${saturation.throughput.toFixed(1)} req/s · p95 ${Math.round(saturation.p95).toLocaleString()} → ${Math.round(saturation.peakP95).toLocaleString()} ms (${saturation.peakUsers}명)` : '포화 신호 없음 — 사용자 수에 따라 처리량이 늘었거나 p95가 크게 오르지 않았습니다.'}</p>
-    {levels.length >= 2 && <div id="jlt-load-scalability-panels" className="mt-1 flex flex-wrap gap-3">{panel('throughput', '활성 사용자 → 처리량 (req/s)', 'var(--series-1)', level => level.throughput, value => `${value.toFixed(1)} req/s`)}{panel('p95', '활성 사용자 → p95 응답시간 (ms)', 'var(--series-2)', level => level.p95, value => `${Math.round(value).toLocaleString()} ms`)}</div>}
+  return <div ref={ref} id={root} className="rounded-xl border border-slate-700 bg-slate-900 p-3">
+    <p id={`${root}-title`} className="text-xs text-slate-400" title={SAT_RULE}>사용자 수 대비 처리량·p95 (포화 지점)<span id={`${root}-info`} className="ml-1 cursor-help text-slate-500">ⓘ</span></p>
+    <p id={`${root}-saturation`} className={`mt-1 text-sm font-semibold ${saturation ? 'text-red-300' : 'text-slate-300'}`}>{levels.length < 2 ? '활성 사용자 수가 두 가지 이상 관측되면 그려집니다.' : saturation ? `포화 지점 ${saturation.users}명 · 처리량 ${saturation.throughput.toFixed(1)} req/s · p95 ${Math.round(saturation.p95).toLocaleString()} → ${Math.round(saturation.peakP95).toLocaleString()} ms (${saturation.peakUsers}명)` : '포화 신호 없음 — 사용자 수에 따라 처리량이 늘었거나 p95가 크게 오르지 않았습니다.'}</p>
+    {levels.length >= 2 && <div id={`${root}-panels`} className="mt-1 flex flex-wrap gap-3">{panel('throughput', '활성 사용자 → 처리량 (req/s)', 'var(--series-1)', level => level.throughput, value => `${value.toFixed(1)} req/s`)}{panel('p95', '활성 사용자 → p95 응답시간 (ms)', 'var(--series-2)', level => level.p95, value => `${Math.round(value).toLocaleString()} ms`)}</div>}
   </div>;
 }
 

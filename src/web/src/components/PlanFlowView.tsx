@@ -226,7 +226,7 @@ export default function PlanFlowView({ flow }: { flow: PlanFlow }) {
       {unmatched > 0 && <div id="jlt-unmatched-warning" className="rounded-xl border border-amber-400/50 bg-amber-500/10 px-4 py-3 text-xs text-amber-100">테스트 계획에 없는 Sampler 결과 {unmatched}건이 들어왔습니다. 실행한 jmx와 화면의 테스트 계획이 같은지 확인하세요.</div>}
     </section>
     <section id="jlt-main" className="mx-auto max-w-7xl space-y-3 px-4 pb-4 lg:px-8">
-      {series && range && <TimeSeriesCharts points={series.points} from={range.min} to={chartTo} cursor={statCursor} stepLabel={selectedStage ? stepName(selectedStage) : null} onSeek={seek} />}
+      {series && range && <TimeSeriesCharts points={series.points} from={range.min} to={chartTo} cursor={statCursor} stepLabel={selectedStage ? stepName(selectedStage) : null} loadView={isLoad} onSeek={seek} />}
       <ErrorSummary visits={visits} stages={stages} cursor={statCursor} onSelect={visit => { setSelectedStage(visit.stepId); selectToken(visit); }} />
       {isLoad && (range ? <LoadView group={group} visits={visits} excluded={scripts} from={range.min} to={chartTo} cursor={statCursor} onSeek={seek} /> : <p id="jlt-load-empty" className="text-sm text-slate-400">아직 기록이 없습니다.</p>)}
       {!isLoad && <div id="jlt-flow" className="rounded-2xl border border-slate-700 bg-slate-900/80 p-3 sm:p-4">

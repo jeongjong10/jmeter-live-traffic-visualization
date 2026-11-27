@@ -1,4 +1,4 @@
-import { HIST_EDGES, isLoadGroup, loadSeries, plannedCurve, plannedUsersAt, responseHistogram, saturationPoint, userLevels, visitsAt, type UserLevel } from '../../src/web/src/services/loadModel';
+import { CHARTS_IN_LOAD_VIEW, HIST_EDGES, isLoadGroup, loadSeries, pickableCharts, plannedCurve, plannedUsersAt, responseHistogram, saturationPoint, userLevels, visitsAt, type UserLevel } from '../../src/web/src/services/loadModel';
 import type { PlanStep, PlanThreadGroup, SeriesPoint, Visit } from '../../src/web/src/services/flowModel';
 
 const step = (order: number): PlanStep => ({ id: `tg-s${order}`, order, label: `단계 ${order}`, method: 'POST', path: `/api/${order}`, repeat: false });
@@ -68,6 +68,15 @@ describe('userLevels', () => {
     const point = (active: number, throughput: number, p95: number | null) => ({ t: 0, active, throughput, p95 }) as SeriesPoint;
     expect(userLevels([point(2, 10, 50), point(1, 4, 40), point(2, 20, null), point(0, 0, null)])).toEqual([
       { users: 1, buckets: 1, throughput: 4, p95: 40 }, { users: 2, buckets: 2, throughput: 15, p95: 50 }]);
+  });
+});
+
+describe('pickableCharts (그래프 선택 목록)', () => {
+  const options = ['active', 'throughput', 'response', 'errors', 'scalability', 'breakdown'].map(id => ({ id }));
+  it('부하형 화면에서만 부하 보기에 이미 있는 사용자 수 대비 그래프를 뺀다', () => {
+    expect([...CHARTS_IN_LOAD_VIEW]).toEqual(['scalability']);
+    expect(pickableCharts(options, true).map(option => option.id)).toEqual(['active', 'throughput', 'response', 'errors', 'breakdown']);
+    expect(pickableCharts(options, false)).toEqual(options);
   });
 });
 

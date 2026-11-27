@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { SeriesPoint } from '../../services/flowModel';
+import { pickableCharts } from '../../services/loadModel';
+import { ScalabilityChart } from './LoadView';
 
 /* Chart tokens for the app's dark surface (#0f172a); the series pair and the
  * status red were checked with the dataviz palette validator on that surface. */
@@ -85,35 +87,8 @@ function roundedTop(left: number, top: number, width: number, height: number) {
   return `M${left},${bottom}V${top + r}Q${left},${top} ${left + r},${top}H${left + width - r}Q${left + width},${top} ${left + width},${top + r}V${bottom}Z`;
 }
 
-/** Response time and throughput against the number of active users (JMeter "vs Threads" graphs): where adding users stops adding throughput. */
-function ScalabilityChart({ points }: { points: SeriesPoint[] }) {
-  const [ref, width] = useWidth();
-  const groups = new Map<number, { throughput: number[]; p95: number[] }>();
-  points.forEach(point => { if (point.active <= 0) return; const group = groups.get(point.active) ?? { throughput: [], p95: [] }; group.throughput.push(point.throughput); if (point.p95 !== null) group.p95.push(point.p95); groups.set(point.active, group); });
-  const users = [...groups.keys()].sort((a, b) => a - b);
-  const avg = (values: number[]) => values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
-  const panelW = Math.max(160, (width - 12) / 2); const maxUsers = niceCeil(Math.max(1, ...users));
-  const panel = (title: string, unit: string, color: string, pick: (group: { throughput: number[]; p95: number[] }) => number | null, format: (value: number) => string) => {
-    const rows = users.map(count => ({ count, value: pick(groups.get(count)!) })).filter((row): row is { count: number; value: number } => row.value !== null);
-    const max = niceCeil(Math.max(0, ...rows.map(row => row.value)));
-    const plotW = panelW - PAD.left - PAD.right; const plotH = HEIGHT - PAD.top - PAD.bottom;
-    const x = (count: number) => PAD.left + count / maxUsers * plotW; const y = (value: number) => PAD.top + plotH - value / max * plotH;
-    return <div id={`jlt-chart-scalability-${color === SERIES_1 ? 'throughput' : 'p95'}`}><p id={`jlt-chart-scalability-${color === SERIES_1 ? 'throughput' : 'p95'}-title`} className="mb-1 text-[11px] text-slate-400">{title}</p>
-      <svg id={`jlt-chart-scalability-${color === SERIES_1 ? 'throughput' : 'p95'}-plot`} width={panelW} height={HEIGHT} role="img" aria-label={title}>
-        {[0, .5, 1].map(f => <g key={f}><line x1={PAD.left} x2={panelW - PAD.right} y1={y(max * f)} y2={y(max * f)} stroke={f === 0 ? INK.axis : INK.grid} /><text x={PAD.left - 6} y={y(max * f) + 3} textAnchor="end" fontSize={10} fill={INK.muted}>{compact(max * f)}</text></g>)}
-        {[0, .5, 1].map(f => <text key={f} x={PAD.left + f * plotW} y={HEIGHT - 5} textAnchor={f === 0 ? 'start' : f === 1 ? 'end' : 'middle'} fontSize={10} fill={INK.muted}>{`${Math.round(maxUsers * f)}명`}</text>)}
-        <path d={rows.map((row, index) => `${index ? 'L' : 'M'}${x(row.count).toFixed(1)},${y(row.value).toFixed(1)}`).join('')} fill="none" stroke={color} strokeWidth={2} />
-        {rows.map(row => <circle key={row.count} cx={x(row.count)} cy={y(row.value)} r={3.5} fill={color}><title>{`활성 사용자 ${row.count}명 → ${format(row.value)} ${unit}`}</title></circle>)}
-      </svg></div>;
-  };
-  return <div ref={ref} id="jlt-chart-scalability" className="rounded-xl border border-slate-700 bg-slate-900 p-3">
-    <p id="jlt-chart-scalability-title" className="text-xs text-slate-400" title="같은 활성 사용자 수였던 시간 구간들의 평균입니다. 사용자가 늘어도 처리량이 더 오르지 않고 응답시간만 오르기 시작하는 지점이 포화점입니다.">사용자 수 대비 처리량·응답시간 (포화점)<span id="jlt-chart-scalability-info" className="ml-1 cursor-help text-slate-500">ⓘ</span></p>
-    {users.length < 2 ? <p id="jlt-chart-scalability-empty" className="mt-6 text-sm text-slate-500">활성 사용자 수가 두 가지 이상 관측되면 그려집니다.</p>
-      : <div id="jlt-chart-scalability-panels" className="mt-1 flex flex-wrap gap-3">{panel('활성 사용자 → 처리량 (req/s)', 'req/s', SERIES_1, group => avg(group.throughput), value => value.toFixed(1))}{panel('활성 사용자 → p95 응답시간 (ms)', 'ms', SERIES_2, group => avg(group.p95), value => Math.round(value).toLocaleString())}</div>}
-  </div>;
-}
-
-export default function TimeSeriesCharts({ points, from, to, cursor, stepLabel, onSeek }: { points: SeriesPoint[]; from: number; to: number; cursor: number; stepLabel: string | null; onSeek: (time: number) => void }) {
+/** `loadView`: the load screen is open and already draws some of these charts, so the picker leaves them out (the saved selection keeps them). */
+export default function TimeSeriesCharts({ points, from, to, cursor, stepLabel, loadView, onSeek }: { points: SeriesPoint[]; from: number; to: number; cursor: number; stepLabel: string | null; loadView: boolean; onSeek: (time: number) => void }) {
   const charts: ChartSpec[] = [
     { id: 'active', title: '활성 사용자', unit: '명', kind: 'line', series: [{ key: 'active', label: '활성 사용자', color: SERIES_1 }], format: value => `${Math.round(value)}` },
     { id: 'throughput', title: '처리량 (완료 요청)', unit: 'req/s', kind: 'line', series: [{ key: 'throughput', label: '처리량', color: SERIES_1 }], format: value => value.toFixed(1) },
@@ -132,17 +107,18 @@ export default function TimeSeriesCharts({ points, from, to, cursor, stepLabel, 
       series: [{ key: 'errorPct', label: '오류율', color: CRITICAL }], format: value => value.toFixed(1) },
   ];
   // Picker order = display order.
-  const all: ({ id: string; label: string; spec?: ChartSpec })[] = [
+  const all: ({ id: string; label: string; spec?: ChartSpec })[] = pickableCharts([
     ...charts.map(spec => ({ id: spec.id, label: spec.id === 'response' ? '응답시간' : spec.title.replace('✖ ', ''), spec })),
     { id: 'scalability', label: '사용자 수 대비 처리량·응답시간' },
     ...candidates.map(spec => ({ id: spec.id, label: spec.title.replace(scope, '').replace(' (전체 단계)', ''), spec })),
-  ];
+  ], loadView);
   const [shown, setShown] = useState<Set<string>>(readShown);
+  const visible = all.filter(option => shown.has(option.id));
   const toggle = (id: string) => setShown(current => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); try { localStorage.setItem(SHOWN_KEY, JSON.stringify([...next])); } catch { /* storage unavailable */ } return next; });
   return <div id="jlt-charts" className="space-y-3">
     <div id="jlt-charts-picker" className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs"><span id="jlt-charts-picker-title" className="font-semibold text-slate-300">그래프 선택</span>
       {all.map(option => <label key={option.id} id={`jlt-chart-pick-${option.id}`} className="flex cursor-pointer items-center gap-1 text-slate-300"><input id={`jlt-chart-pick-${option.id}-input`} type="checkbox" checked={shown.has(option.id)} onChange={() => toggle(option.id)} className="accent-blue-500" /><span id={`jlt-chart-pick-${option.id}-label`}>{option.label}</span></label>)}
       <span id="jlt-charts-picker-hint" className="text-slate-500">체크한 그래프만 표시 · 이 브라우저에 기억 · 제목의 ⓘ = 읽는 법</span></div>
-    {shown.size > 0 && <div id="jlt-charts-grid" className="grid gap-3 md:grid-cols-2">{all.filter(option => shown.has(option.id)).map(option => option.spec ? <Chart key={option.id} spec={option.spec} points={points} from={from} to={to} cursor={cursor} onSeek={onSeek} /> : <ScalabilityChart key={option.id} points={points} />)}</div>}
+    {visible.length > 0 && <div id="jlt-charts-grid" className="grid gap-3 md:grid-cols-2">{visible.map(option => option.spec ? <Chart key={option.id} spec={option.spec} points={points} from={from} to={to} cursor={cursor} onSeek={onSeek} /> : <ScalabilityChart key={option.id} id="jlt-chart-scalability" points={points} />)}</div>}
   </div>;
 }

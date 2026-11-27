@@ -52,6 +52,14 @@ export function loadSeries(visits: Visit[], from: number, axisEnd: number, curso
   return { bucketMs: series.bucketMs, points: series.points.filter(point => point.t <= cursor) };
 }
 
+/** Over-time chart ids the load screen already draws (users vs throughput·p95), left out of the chart picker there. */
+export const CHARTS_IN_LOAD_VIEW: ReadonlySet<string> = new Set(['scalability']);
+
+/** Picker options for the over-time charts: on the load screen the charts it already draws are left out. */
+export function pickableCharts<T extends { id: string }>(options: T[], loadView: boolean): T[] {
+  return loadView ? options.filter(option => !CHARTS_IN_LOAD_VIEW.has(option.id)) : options;
+}
+
 /** One observed active-user count: the average throughput and p95 of the time buckets that had that many users. */
 export type UserLevel = { users: number; buckets: number; throughput: number; p95: number | null };
 
