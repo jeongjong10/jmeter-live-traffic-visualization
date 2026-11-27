@@ -7,7 +7,9 @@ export type TrafficStage = string;
 export type TokenKind = 'request' | 'processing' | 'response';
 export type TrafficToken = { id: string; stage: TrafficStage; progress: number; status: 'pending' | 'success' | 'error'; kind: TokenKind; userIndex: number; runId: string; estimated?: boolean };
 /** `order` is the step number in the .jmx. */
-export type StageDefinition = { id: TrafficStage; name: string; endpoint: string; repeat?: boolean; order?: number };
+export type StageDefinition = { id: TrafficStage; name: string; endpoint: string; repeat?: boolean; order?: number;
+  /** Not an HTTP call (e.g. a JSR223 setup script): drawn as a step, left out of the overall KPIs. */
+  script?: boolean };
 export type StageMetric = { stage: TrafficStage; inbound: number; inFlight: number; throughput: number; errors: number; errorRate: number; averageMs: number; p95Ms: number; requestFlight: number; responseFlight: number };
 export type LoadSettings = { virtualUsers: number; rampUpSeconds?: number; loops?: number; durationSeconds?: number; journeys: number; requests: number };
 

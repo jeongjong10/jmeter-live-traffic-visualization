@@ -17,7 +17,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from flow_tracker import FlowTracker
-from jmx_plan import parse_jmx, parse_test_tree
+from jmx_plan import listener_status, parse_jmx, parse_test_tree
 from run_store import RunStore
 
 # Settings come from the environment; defaults are the container paths (docker/collector/Dockerfile).
@@ -297,7 +297,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/plan":
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                plan = parse_jmx(self.rfile.read(length))
+                source = self.rfile.read(length)
+                plan = parse_jmx(source)
+                # Only a .jmx registered by hand can lack the listener; a live test tree came from it.
+                plan["listener"] = listener_status(source)
                 with TRACKER_LOCK:
                     TRACKER.set_plan(plan)
                     DATA.mkdir(parents=True, exist_ok=True)

@@ -161,7 +161,7 @@ const Cell = ({ id, label, value, color }: { id: string; label: string; value: s
 /** Visual guide for the flow views (replaces prose): node colors and figures, then (step flow) user tokens. */
 export function FlowGuide({ style, view }: { style: TokenStyle; view: 'pipeline' | 'roundtrip' }) {
   const g = 'jlt-flow-guide';
-  return <details id={g} className="mb-3 rounded-lg border border-slate-700 bg-slate-950/40 text-xs" open>
+  return <details id={g} className="mb-3 rounded-lg border border-slate-700 bg-slate-950/40 text-xs">
     <summary id={`${g}-summary`} className="cursor-pointer px-3 py-2 font-semibold">보는 법</summary>
     <table id={`${g}-table`} className="w-full border-t border-slate-700/70"><tbody id={`${g}-body`}>
       <GuideRow id={`${g}-color`} name="노드 색 = 평소 대비" meaning="이 API의 지금 응답시간 ÷ 이번 실행에서의 평소(중앙값). 다른 API와 비교하지 않습니다. 사용자가 몰려도 응답이 평소대로면 파랑입니다."

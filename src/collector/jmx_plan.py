@@ -4,7 +4,14 @@ Only enabled elements are kept. Each sampler becomes one step in tree order, so
 two samplers with the same label stay two distinct steps. Samplers inside a
 loop are marked ``repeat`` and list their enclosing loops, outermost first, in
 ``loopScopes`` so a multi-step loop body can be followed back to its start. Elements outside the supported set are reported as
-warnings instead of being guessed at.
+warnings instead of being guessed at; how a supported element is shown is
+reported as a notice.
+
+A Transaction Controller follows what JMeter reports to listeners: with
+"Generate parent sample" only the transaction sample arrives, so it becomes one
+step; without it the children arrive as usual plus a summary sample under the
+transaction's name, which is listed in ``ignoredLabels`` and kept out of the flow.
+Samplers other than HTTP are steps marked ``script`` (kept out of the overall KPIs).
 """
 from __future__ import annotations
 
@@ -16,6 +23,7 @@ THREAD_GROUPS = {"ThreadGroup", "SetupThreadGroup", "PostThreadGroup"}
 LOOP_CONTROLLERS = {"LoopController", "WhileController", "ForeachController"}
 # Controllers whose children run in order exactly once per pass.
 TRANSPARENT_CONTROLLERS = {"GenericController", "IfController"}
+LISTENER_CLASS = "io.axtutorlog.jmeter.backend.EventCollectorBackendListener"
 # Elements that never produce a sample and do not change the step order.
 NON_SAMPLE_TAGS = {
     "TestAction", "HeaderManager", "CookieManager", "CacheManager", "AuthManager", "DNSCacheManager",
@@ -76,6 +84,7 @@ def _thread_group(element: ET.Element) -> dict:
         "delayedStart": props.get("ThreadGroup.delayedStart") == "true",
         "onSampleError": props.get("ThreadGroup.on_sample_error") or "continue",
         "steps": [],
+        "ignoredLabels": [],
     }
 
 
@@ -86,48 +95,66 @@ def _sampler_step(element: ET.Element, scopes: tuple[str, ...]) -> dict:
         "method": props.get("HTTPSampler.method", "") if element.tag == "HTTPSamplerProxy" else "",
         "path": props.get("HTTPSampler.path", "") if element.tag == "HTTPSamplerProxy" else "",
         "sampler": element.tag,
+        # Not an HTTP call (e.g. a JSR223 setup script): shown as a step, kept out of the overall KPIs.
+        "script": element.tag not in ("HTTPSamplerProxy", "TransactionController"),
         "repeat": bool(scopes),
         "loopScopes": list(scopes),
     }
 
 
-def _collect(hash_tree: ET.Element, group: dict, scopes: tuple[str, ...], warnings: list[str], loop_ids) -> None:
+def _collect(hash_tree: ET.Element, group: dict, scopes: tuple[str, ...], messages: dict, loop_ids) -> None:
+    warnings, notices = messages["warnings"], messages["notices"]
     for element, subtree in _pairs(hash_tree):
         if not _enabled(element):
             continue
         tag = element.tag
+        name = element.get("testname", "")
         if tag.endswith("Sampler") or tag.endswith("SamplerProxy"):
             group["steps"].append(_sampler_step(element, scopes))
             if tag != "HTTPSamplerProxy":
-                warnings.append(f"{group['name']}: HTTP가 아닌 Sampler '{element.get('testname')}'({tag})는 단계로만 표시합니다.")
-            if "${" in element.get("testname", ""):
-                warnings.append(f"{group['name']}: Sampler 이름에 변수가 있어 실행 결과와 짝지을 수 없습니다: '{element.get('testname')}'")
+                notices.append(f"{group['name']}: HTTP가 아닌 Sampler '{name}'({tag})는 단계로 표시하되 KPI·전체 집계에서는 제외합니다.")
+            if "${" in name:
+                warnings.append(f"{group['name']}: Sampler 이름에 변수가 있어 실행 결과와 짝지을 수 없습니다: '{name}'")
+            continue
+        if tag == "TransactionController":
+            if _props(element).get("TransactionController.parent") == "true":
+                # JMeter reports only the transaction sample; its children never reach the listener.
+                group["steps"].append(_sampler_step(element, scopes))
+                notices.append(f"{group['name']}: 트랜잭션 '{name}'은 부모 샘플만 전송되므로 하위 요청을 묶어 한 단계로 표시합니다.")
+            else:
+                group["ignoredLabels"].append(name)
+                notices.append(f"{group['name']}: 트랜잭션 '{name}'의 하위 요청을 단계로 표시하고, 합계 샘플은 흐름에서 제외합니다.")
+                if subtree is not None:
+                    _collect(subtree, group, scopes, messages, loop_ids)
             continue
         if tag in LOOP_CONTROLLERS:
             loops = _number(_props(element).get("LoopController.loops"))
             repeats = tag != "LoopController" or loops is None or loops != 1
             nested = scopes + (f"l{next(loop_ids)}",) if repeats else scopes
             if subtree is not None:
-                _collect(subtree, group, nested, warnings, loop_ids)
+                _collect(subtree, group, nested, messages, loop_ids)
             continue
         if tag in TRANSPARENT_CONTROLLERS:
             if subtree is not None:
-                _collect(subtree, group, scopes, warnings, loop_ids)
+                _collect(subtree, group, scopes, messages, loop_ids)
             continue
         if tag in NON_SAMPLE_TAGS:
             continue
-        warnings.append(f"{group['name']}: 지원하지 않는 요소 '{element.get('testname')}'({tag})는 순서대로 펼쳐 표시합니다.")
+        warnings.append(f"{group['name']}: 지원하지 않는 요소 '{name}'({tag})는 순서대로 펼쳐 표시합니다.")
         if subtree is not None:
-            _collect(subtree, group, scopes, warnings, loop_ids)
+            _collect(subtree, group, scopes, messages, loop_ids)
 
 
 def parse_jmx(data: bytes | str) -> dict:
-    """Return {testPlan, threadGroups[], warnings[]} for the enabled thread groups."""
+    """Return {testPlan, threadGroups[], warnings[], notices[]} for the enabled thread groups.
+
+    ``warnings`` change what the screen can show; ``notices`` only say how an element is shown.
+    """
     root = ET.fromstring(data)
     top = root.find("hashTree")
     if top is None:
         raise ValueError("jmx 형식이 아닙니다: 최상위 hashTree가 없습니다.")
-    warnings: list[str] = []
+    messages: dict[str, list[str]] = {"warnings": [], "notices": []}
     groups: list[dict] = []
     test_plan = ""
     for plan, plan_tree in _pairs(top):
@@ -137,11 +164,17 @@ def parse_jmx(data: bytes | str) -> dict:
         if plan_tree is None:
             continue
         for element, subtree in _pairs(plan_tree):
-            if element.tag not in THREAD_GROUPS or not _enabled(element):
+            if not _enabled(element):
+                continue
+            # A .jmx names plugin elements by full class name, the live test tree by simple name.
+            kind = element.tag.rsplit(".", 1)[-1]
+            if kind not in THREAD_GROUPS:
+                if kind.endswith("ThreadGroup"):
+                    messages["warnings"].append(f"지원하지 않는 Thread Group '{element.get('testname', '')}'({kind})은 화면에 표시하지 않습니다.")
                 continue
             group = _thread_group(element)
             if subtree is not None:
-                _collect(subtree, group, (), warnings, itertools.count(1))
+                _collect(subtree, group, (), messages, itertools.count(1))
             if not group["steps"]:
                 continue
             group["id"] = f"tg{len(groups) + 1}"
@@ -151,7 +184,30 @@ def parse_jmx(data: bytes | str) -> dict:
             groups.append(group)
     if not groups:
         raise ValueError("활성화된 Thread Group에 Sampler가 없습니다.")
-    return {"testPlan": test_plan, "threadGroups": groups, "warnings": warnings}
+    return {"testPlan": test_plan, "threadGroups": groups, **messages}
+
+
+def listener_status(data: bytes | str) -> dict:
+    """Whether an enabled EventCollectorBackendListener is in the .jmx, and where it sends results."""
+    root = ET.fromstring(data)
+
+    def walk(hash_tree: ET.Element):
+        for element, subtree in _pairs(hash_tree):
+            if not _enabled(element):
+                continue  # a disabled element disables everything under it
+            if element.tag == "BackendListener" and _props(element).get("classname") == LISTENER_CLASS:
+                for argument in element.iter("elementProp"):
+                    if _props(argument).get("Argument.name") == "collectorUrl":
+                        return {"found": True, "collectorUrl": _props(argument).get("Argument.value") or None}
+                return {"found": True, "collectorUrl": None}
+            if subtree is not None:
+                found = walk(subtree)
+                if found:
+                    return found
+        return None
+
+    top = root.find("hashTree")
+    return (walk(top) if top is not None else None) or {"found": False, "collectorUrl": None}
 
 
 def _fill_element(element: ET.Element, node: dict) -> None:

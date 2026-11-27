@@ -6,7 +6,8 @@ matches each sample to a plan step by label, searching forward from the
 thread's last step (this separates duplicate labels by position). When nothing
 ahead matches, it searches the loops around the last step, innermost first, from
 each loop's first step, so a multi-step loop body stays in the same iteration.
-Only a label found in neither starts the next iteration. It then emits:
+Only a label found in neither, but found from the first step, starts the next
+iteration; a label not in the plan at all leaves the iteration alone. It then emits:
 
 - ``completed``/``aborted`` for the measured sample (real start and elapsed), and
 - ``started`` with ``estimated: true`` for the step it expects next.
@@ -51,8 +52,12 @@ class FlowTracker:
         label = str(raw.get("label", ""))
         index = self._match(steps, state["position"], label)
         if index is None:
-            state["iteration"] += 1
             index = self._match(steps, -1, label)
+            if index is not None:
+                state["iteration"] += 1
+            elif label in group.get("ignoredLabels", ()):
+                # A transaction's summary sample repeats time already shown by its children.
+                return []
         events: list[dict] = []
         estimate = state["estimate"]
         correlation = f"{thread}#{state['iteration'] + 1}"

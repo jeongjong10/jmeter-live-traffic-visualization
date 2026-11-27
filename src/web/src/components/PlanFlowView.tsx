@@ -10,7 +10,7 @@ import FlowPipeline, { FlowGuide, TRAVEL_MS, type TokenStyle } from './plan/Flow
 import ErrorSummary from './plan/ErrorSummary';
 import StepSummaryStrip from './plan/StepSummaryStrip';
 import StepHeatmap from './plan/StepHeatmap';
-import { aggregateReport, finalBadges, flowAt, stagesOf, stepPeaks, stepStates, timeSeries, type Badge, type Visit } from '../services/flowModel';
+import { aggregateReport, finalBadges, flowAt, scriptStepIds, stagesOf, stepPeaks, stepStates, timeSeries, type Badge, type Visit } from '../services/flowModel';
 import type { PlanFlow } from '../hooks/usePlanFlow';
 
 /** Live mode draws this far behind the wall clock so that, given the Backend
@@ -112,7 +112,8 @@ export default function PlanFlowView({ flow }: { flow: PlanFlow }) {
   const byId = useMemo(() => new Map(visits.map(visit => [visit.id, visit])), [visits]);
   const flowState = useMemo(() => stepStates(visits, stages, statCursor), [visits, stages, statCursor]);
   const chartTo = range ? (mode === 'live' && !test.ended ? Math.max(range.max, statCursor) : range.max) : statCursor;
-  const series = useMemo(() => range ? timeSeries(visits, range.min, chartTo, selectedStage) : null, [visits, range, chartTo, selectedStage]);
+  const scripts = useMemo(() => scriptStepIds(stages), [stages]);
+  const series = useMemo(() => range ? timeSeries(visits, range.min, chartTo, selectedStage, scripts) : null, [visits, range, chartTo, selectedStage, scripts]);
   const now = series && range && statCursor >= range.min ? series.points[Math.min(series.points.length - 1, Math.floor((statCursor - range.min) / series.bucketMs))] : null;
   const plannedUsers = useMemo(() => Math.max(group.threads ?? 0, new Set(visits.map(visit => visit.thread)).size), [group.threads, visits]);
   // Requests that can be on screen before the next statistics tick; the per-frame layers only scan these.
@@ -162,7 +163,7 @@ export default function PlanFlowView({ flow }: { flow: PlanFlow }) {
     window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey);
   }, []);
   const selectedRow = selectedStage ? report.rows.find(row => row.stepId === selectedStage) : null;
-  const errorCount = report.rows.reduce((sum, row) => sum + Math.round(row.errorPct * row.samples / 100), 0);
+  const errorCount = Math.round(report.total.errorPct * report.total.samples / 100);
 
   return <main id="jlt-app" className="min-h-screen bg-slate-950 text-slate-100">
     <div id="jlt-theme-float" className="fixed right-2 top-2 z-50 rounded-lg shadow-lg"><ThemeSelect /></div>
@@ -204,7 +205,10 @@ export default function PlanFlowView({ flow }: { flow: PlanFlow }) {
     <section id="jlt-notices" className="mx-auto max-w-7xl space-y-2 px-4 py-3 lg:px-8">
       <ThreadSettings group={group} visits={visits} testStartedAt={test.startedAt} />
       {visibleHalts.map((halt, index) => <div key={`${halt.correlationId}-${halt.at}`} id={`jlt-halt-${index}`} data-testid="halt-banner" className="rounded-xl border border-red-400/60 bg-red-500/10 px-4 py-3 text-sm text-red-100">⛔ <b id={`jlt-halt-${index}-step`}>{stepName(halt.stepId)}</b>에서 오류 → {policyText[halt.policy] ?? halt.policy} (on_sample_error={halt.policy}, {halt.correlationId})</div>)}
+      {plan.listener && !plan.listener.found && <div id="jlt-listener-missing" className="rounded-xl border border-red-400/60 bg-red-500/10 px-4 py-3 text-sm text-red-100"><p id="jlt-listener-missing-title" className="font-semibold">이 jmx에는 JMeter Live Traffic 리스너가 없습니다. 이대로 실행하면 결과가 화면에 들어오지 않습니다.</p><p id="jlt-listener-missing-howto" className="mt-1 text-xs">JMeter에서 Test Plan 아래에 Backend Listener를 추가하세요: 구현 클래스 <code id="jlt-listener-missing-class">io.axtutorlog.jmeter.backend.EventCollectorBackendListener</code>, 인자 <code id="jlt-listener-missing-url">collectorUrl = http://127.0.0.1:8765/events</code></p></div>}
+      {plan.listener?.found && <p id="jlt-listener-found" className="text-xs text-slate-400">리스너 확인됨 · 결과 전송 주소 <code id="jlt-listener-found-url">{plan.listener.collectorUrl ?? '기본값 http://127.0.0.1:8765/events'}</code></p>}
       {plan.warnings.length > 0 && <div id="jlt-plan-warnings" className="rounded-xl border border-amber-400/50 bg-amber-500/10 px-4 py-3 text-xs text-amber-100"><p id="jlt-plan-warnings-title" className="font-semibold">jmx 해석 경고</p><ul id="jlt-plan-warnings-list" className="mt-1 list-disc pl-5">{plan.warnings.map((warning, index) => <li key={warning} id={`jlt-plan-warning-${index}`}>{warning}</li>)}</ul></div>}
+      {!!plan.notices?.length && <details id="jlt-plan-notices" className="rounded-xl border border-slate-600 bg-slate-800/40 px-4 py-2 text-xs text-slate-300"><summary id="jlt-plan-notices-title" className="cursor-pointer">jmx 해석 정보 {plan.notices.length}건 (표시 방식 안내)</summary><ul id="jlt-plan-notices-list" className="mt-1 list-disc pl-5">{plan.notices.map((notice, index) => <li key={notice} id={`jlt-plan-notice-${index}`}>{notice}</li>)}</ul></details>}
       {unmatched > 0 && <div id="jlt-unmatched-warning" className="rounded-xl border border-amber-400/50 bg-amber-500/10 px-4 py-3 text-xs text-amber-100">테스트 계획에 없는 Sampler 결과 {unmatched}건이 들어왔습니다. 실행한 jmx와 화면의 테스트 계획이 같은지 확인하세요.</div>}
     </section>
     <section id="jlt-main" className="mx-auto max-w-7xl space-y-3 px-4 pb-4 lg:px-8">

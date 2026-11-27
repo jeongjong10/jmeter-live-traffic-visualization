@@ -1,9 +1,10 @@
 import type { StageDefinition, StageMetric, TrafficToken } from '../components/TopologyCanvas';
 
 /** One registered .jmx as parsed by the collector (src/collector/jmx_plan.py). */
-export type PlanStep = { id: string; order: number; label: string; method: string; path: string; repeat: boolean };
+export type PlanStep = { id: string; order: number; label: string; method: string; path: string; repeat: boolean; sampler?: string; script?: boolean };
 export type PlanThreadGroup = { id: string; name: string; threads: number | null; rampUpSeconds: number | null; loops: number | null; durationSeconds: number | null; startDelaySeconds: number | null; scheduler: boolean; sameUserOnNextIteration: boolean; delayedStart: boolean; onSampleError: string; steps: PlanStep[] };
-export type Plan = { testPlan: string; threadGroups: PlanThreadGroup[]; warnings: string[] };
+/** `listener` is set only for a .jmx registered by hand (a live test tree comes from the listener itself). Older stored runs lack `notices`/`listener`. */
+export type Plan = { testPlan: string; threadGroups: PlanThreadGroup[]; warnings: string[]; notices?: string[]; listener?: { found: boolean; collectorUrl: string | null } | null };
 
 export type FlowEvent = {
   eventType?: string; phase?: string; outcome?: string; journeyId?: string; stepId?: string; correlationId?: string;
@@ -20,7 +21,13 @@ export type Halt = { stepId: string; correlationId: string; at: number; policy: 
 const FLIGHT_MS = 170;
 
 export function stagesOf(group: PlanThreadGroup): StageDefinition[] {
-  return group.steps.map(step => ({ id: step.id, name: step.label, endpoint: step.method ? `${step.method} ${step.path}` : step.path, repeat: step.repeat, order: step.order }));
+  return group.steps.map(step => ({ id: step.id, name: step.label, repeat: step.repeat, order: step.order, script: !!step.script,
+    endpoint: step.script ? '스크립트 · KPI 제외' : step.sampler === 'TransactionController' ? '트랜잭션 (하위 요청 묶음)' : step.method ? `${step.method} ${step.path}` : step.path }));
+}
+
+/** Steps left out of the overall KPIs, charts and the aggregate total. */
+export function scriptStepIds(stages: StageDefinition[]): Set<string> {
+  return new Set(stages.filter(stage => stage.script).map(stage => stage.id));
 }
 
 const percentile = (values: number[], q: number) => values.length ? [...values].sort((a, b) => a - b)[Math.min(values.length - 1, Math.ceil(values.length * q) - 1)] : 0;
@@ -61,7 +68,8 @@ function aggregateOf(stepId: string, label: string, done: Visit[]): AggregateRow
 
 export function aggregateReport(visits: Visit[], stages: StageDefinition[], cursor: number): { rows: AggregateRow[]; total: AggregateRow } {
   const done = visits.filter(visit => visit.end !== null && visit.end <= cursor);
-  return { rows: stages.map(stage => aggregateOf(stage.id, stage.name, done.filter(visit => visit.stepId === stage.id))), total: aggregateOf('total', '합계', done) };
+  const scripts = scriptStepIds(stages);
+  return { rows: stages.map(stage => aggregateOf(stage.id, stage.name, done.filter(visit => visit.stepId === stage.id))), total: aggregateOf('total', '합계', done.filter(visit => !scripts.has(visit.stepId))) };
 }
 
 /** Per-step state at `cursor` for the pipeline view. Response times are per call (one sample), so repeated calls by one user do not inflate them. */
@@ -111,7 +119,8 @@ export type SeriesPoint = { t: number; active: number; throughput: number; p50: 
 const NICE_BUCKETS = [250, 500, 1000, 2000, 5000, 10000, 30000, 60000];
 
 /** Buckets from `from` to `to`; response times can be limited to one step, the other series cover all steps. */
-export function timeSeries(visits: Visit[], from: number, to: number, stepId: string | null): { bucketMs: number; points: SeriesPoint[] } {
+/** `excluded` steps (scripts) do not count toward throughput, codes, errors or the all-steps response times; active users still follow every request. */
+export function timeSeries(visits: Visit[], from: number, to: number, stepId: string | null, excluded: ReadonlySet<string> = new Set()): { bucketMs: number; points: SeriesPoint[] } {
   const span = Math.max(1, to - from);
   const bucketMs = NICE_BUCKETS.find(size => span / size <= 150) ?? 60000;
   const spans = new Map<string, { first: number; last: number }>();
@@ -122,14 +131,15 @@ export function timeSeries(visits: Visit[], from: number, to: number, stepId: st
   visits.forEach(visit => { if (visit.end === null || visit.end < from || visit.end > to) return; ended[Math.min(count - 1, Math.floor((visit.end - from) / bucketMs))].push(visit); });
   return { bucketMs, points: ended.map((bucket, index) => {
     const t = from + (index + 1) * bucketMs;
-    const scoped = stepId ? bucket.filter(visit => visit.stepId === stepId) : bucket;
+    const counted = excluded.size ? bucket.filter(visit => !excluded.has(visit.stepId)) : bucket;
+    const scoped = stepId ? bucket.filter(visit => visit.stepId === stepId) : counted;
     const timed = scoped.map(visit => visit.durationMs);
     const mean = (part: (visit: Visit) => number) => scoped.length ? scoped.reduce((sum, visit) => sum + Math.max(0, part(visit)), 0) / scoped.length : null;
     const codes = { code2xx: 0, code3xx: 0, code4xx: 0, code5xx: 0, codeOther: 0 };
-    bucket.forEach(visit => { const code = Number(visit.status); if (code >= 200 && code < 300) codes.code2xx++; else if (code >= 300 && code < 400) codes.code3xx++; else if (code >= 400 && code < 500) codes.code4xx++; else if (code >= 500 && code < 600) codes.code5xx++; else codes.codeOther++; });
-    const errors = bucket.filter(visit => !visit.success).length;
-    return { t, active: threadSpans.filter(item => item.first <= t && item.last >= t - bucketMs).length, throughput: bucket.length / (bucketMs / 1000), p50: timed.length ? percentile(timed, .5) : null, p95: timed.length ? percentile(timed, .95) : null, errors,
-      p90: timed.length ? percentile(timed, .9) : null, p99: timed.length ? percentile(timed, .99) : null, errorPct: bucket.length ? errors / bucket.length * 100 : null,
+    counted.forEach(visit => { const code = Number(visit.status); if (code >= 200 && code < 300) codes.code2xx++; else if (code >= 300 && code < 400) codes.code3xx++; else if (code >= 400 && code < 500) codes.code4xx++; else if (code >= 500 && code < 600) codes.code5xx++; else codes.codeOther++; });
+    const errors = counted.filter(visit => !visit.success).length;
+    return { t, active: threadSpans.filter(item => item.first <= t && item.last >= t - bucketMs).length, throughput: counted.length / (bucketMs / 1000), p50: timed.length ? percentile(timed, .5) : null, p95: timed.length ? percentile(timed, .95) : null, errors,
+      p90: timed.length ? percentile(timed, .9) : null, p99: timed.length ? percentile(timed, .99) : null, errorPct: counted.length ? errors / counted.length * 100 : null,
       connect: mean(visit => visit.connect), wait: mean(visit => visit.latency - visit.connect), receive: mean(visit => visit.durationMs - visit.latency), ...codes };
   }) };
 }
