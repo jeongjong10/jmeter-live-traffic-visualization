@@ -25,6 +25,7 @@
 | `.ai/spec/project.md` | 기획서 (노션 기획서와 1:1 유지) |
 | `.ai/spec/event-contract.md` | 이벤트 계약 |
 | `.ai/spec/load-scale-evidence.md` | 부하 확장 검증 결과 |
+| `.ai/spec/latency-interference-evidence.md` | 화면 반영 지연·테스트 간섭 측정 결과 |
 | `src/web/ATTRIBUTION.md` | NetViz 출처·라이선스 고지 |
 | `.ai/spec/design-web-jmeter-runner.md` | 설계서: 웹에서 JMeter 실행 (TASK-19) |
 | `.ai/spec/design-jmeter-gui-plugin.md` | 설계서: JMeter 내장(GUI) 플러그인 (TASK-20) |

@@ -34,8 +34,9 @@
 | --- | --- |
 | `GET /stream` (SSE) | 연결 직후 `snapshot` 한 번, 이후 `event: batch`(이벤트 배열, 묶어서 전송), 화면이 밀리면 `event: resync`(전체 재로딩 지시, 이벤트는 버리지 않음) |
 | `GET /api/recording` | 현재 실행 기록의 이벤트 전체 |
-| `GET /api/plan`, `POST /api/plan`(본문 `.jmx`), `DELETE /api/plan` | 등록된 계획 조회·등록·해제. 계획은 `testPlan`, `threadGroups[]`(단계 `steps[]`: `label`·`method`·`path`·`sampler`·`script`(비HTTP 여부)·`repeat`·`loopScopes`, 흐름에서 뺄 트랜잭션 합계 샘플 이름 `ignoredLabels[]`), `warnings[]`(결과에 영향), `notices[]`(표시 방식 안내). `POST /api/plan`으로 등록한 계획에만 `listener: {found, collectorUrl}`(활성 `EventCollectorBackendListener` 여부)가 붙는다 |
-| `GET /api/runs`, `GET /api/runs/<id>` | 최근 실행 기록 목록(시각·건수·오류), 기록 하나(당시 계획 + 이벤트) |
+| `GET /api/plan`, `POST /api/plan`(본문 `.jmx`), `DELETE /api/plan` | 등록된 계획 조회·등록·해제. 계획은 `testPlan`, `threadGroups[]`(단계 `steps[]`: `label`·`method`·`path`·`sampler`·`script`(서버를 호출하지 않는 Sampler 여부)·`repeat`·`loopScopes`·`groups`(자신을 감싼 Simple·If Controller를 바깥쪽부터 `{id, name}`으로, `id`는 Thread Group 안에서 `g1`부터, `name`은 컨트롤러 이름. 화면은 가장 바깥 항목을 구간으로 쓴다), 흐름에서 뺄 트랜잭션 합계 샘플 이름 `ignoredLabels[]`), `warnings[]`(결과에 영향), `notices[]`(표시 방식 안내). `POST /api/plan`으로 등록한 계획에만 `listener: {found, collectorUrl}`(활성 `EventCollectorBackendListener` 여부)가 붙는다 |
+| `GET /api/runs`, `GET /api/runs/<id>` | 최근 실행 기록 목록(시각·건수·오류·`live`·`baseline`(기준 여부)), 기록 하나(당시 계획 + 이벤트) |
+| `GET /api/baseline`, `POST /api/baseline`(본문 `{"id":"<실행 기록 id>"}`), `DELETE /api/baseline` | 기준 실행 조회·지정·해제. 응답은 `{"baseline": {id, startedAt, endedAt, testPlan}}` 또는 `{"baseline": null}`. 기준은 하나이며 새로 지정하면 바뀐다. 기준 기록은 보관 개수(`COLLECTOR_RUN_KEEP`) 제한에서 빠지고, 해제하면 다시 제한을 따른다(`runs/baseline.json`). 없는 기록은 404, 본문 오류는 400, 실행 중인 기록은 409. 화면은 기준 기록을 `GET /api/runs/<id>`로 받아 그 기록 자체의 계획과 이벤트로 집계한다 |
 | `POST /api/reset` | 실시간 이벤트를 비우고 현재 기록과의 연결을 끊음(파일·계획 유지) |
 
 화면은 같은 API를 `/collector/...` 접두어로 호출하며 collector는 접두어를 떼고 처리한다.
