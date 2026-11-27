@@ -1,4 +1,4 @@
-import { slowdownAt, slowdownLevel, stepPeaks, stepStates, type Visit } from '../../src/web/src/services/flowModel';
+import { aggregateReport, slowdownAt, slowdownLevel, stagesOf, stepPeaks, stepStates, timeSeries, type PlanThreadGroup, type Visit } from '../../src/web/src/services/flowModel';
 import type { StageDefinition } from '../../src/web/src/components/TopologyCanvas';
 
 let seq = 0;
@@ -92,5 +92,38 @@ describe('stepPeaks (완료 상태 최대치)', () => {
     expect(peaks[0].users).toBe(1);
     expect(peaks[0].done).toBe(1);
     expect(peaks[0].slowdown).toBeNull();
+  });
+});
+
+describe('스크립트 단계 (비HTTP Sampler)', () => {
+  const STAGES_WITH_SCRIPT: StageDefinition[] = [{ id: 'prepare', name: '준비', endpoint: '스크립트 · KPI 제외', script: true }, ...STAGES];
+  // A slow failing setup script and two fast API calls.
+  const visits = [visit('prepare', 0, 900, { success: false, status: '500' }), visit('login', 1000, 100), visit('answer', 1100, 100)];
+
+  it('stagesOf는 비HTTP 단계를 스크립트로 표시한다', () => {
+    const group = { id: 'tg1', name: 'TG', steps: [
+      { id: 'tg1-s1', order: 1, label: '준비', method: '', path: '', repeat: false, sampler: 'JSR223Sampler', script: true },
+      { id: 'tg1-s2', order: 2, label: '로그인', method: 'POST', path: '/login', repeat: false, sampler: 'HTTPSamplerProxy', script: false },
+    ] } as PlanThreadGroup;
+    expect(stagesOf(group).map(stage => [stage.script, stage.endpoint])).toEqual([[true, '스크립트 · KPI 제외'], [false, 'POST /login']]);
+  });
+
+  it('집계 보고서 합계에서 스크립트를 빼되 단계 행은 남긴다', () => {
+    const report = aggregateReport(visits, STAGES_WITH_SCRIPT, Infinity);
+    expect(report.total.samples).toBe(2);
+    expect(report.total.errorPct).toBe(0);
+    expect(report.total.maxMs).toBe(100);
+    expect(report.rows[0].samples).toBe(1);
+  });
+
+  it('전체 시간축 값(처리량·오류·응답시간)에서 스크립트를 빼고, 활성 사용자는 그대로 센다', () => {
+    const scripts = new Set(['prepare']);
+    const points = timeSeries(visits, 0, 2000, null, scripts).points;
+    const sum = (key: 'throughput' | 'errors') => points.reduce((total, point) => total + (point[key] ?? 0), 0);
+    const all = timeSeries(visits, 0, 2000, null).points;
+    expect(sum('errors')).toBe(0);
+    expect(Math.max(...points.map(point => point.p95 ?? 0))).toBe(100);
+    expect(sum('throughput')).toBeLessThan(all.reduce((total, point) => total + point.throughput, 0));
+    expect(points.map(point => point.active)).toEqual(all.map(point => point.active));
   });
 });

@@ -7,7 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src" / "collector"))
 
 from flow_tracker import FlowTracker  # noqa: E402
-from jmx_plan import parse_jmx, parse_test_tree  # noqa: E402
+from jmx_plan import listener_status, parse_jmx, parse_test_tree  # noqa: E402
 from run_store import RunStore  # noqa: E402
 
 
@@ -245,3 +245,105 @@ class TestTreeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def plan_with(body, plan_children=""):
+    """One-thread-group plan whose thread group holds `body`; `plan_children` sit beside it under the Test Plan."""
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<jmeterTestPlan><hashTree>
+<TestPlan testclass="TestPlan" testname="plan"/><hashTree>
+{plan_children}
+<ThreadGroup testclass="ThreadGroup" testname="Journey TG">
+  <stringProp name="ThreadGroup.on_sample_error">continue</stringProp>
+  <elementProp name="ThreadGroup.main_controller" elementType="LoopController">
+    <stringProp name="LoopController.loops">2</stringProp></elementProp>
+</ThreadGroup><hashTree>{body}</hashTree>
+</hashTree></hashTree></jmeterTestPlan>"""
+
+
+def backend_listener(enabled="true", url="http://127.0.0.1:8765/events"):
+    return (f'<BackendListener testclass="BackendListener" testname="bl" enabled="{enabled}">'
+            '<elementProp name="arguments" elementType="Arguments"><collectionProp name="Arguments.arguments">'
+            '<elementProp name="collectorUrl" elementType="Argument">'
+            '<stringProp name="Argument.name">collectorUrl</stringProp>'
+            f'<stringProp name="Argument.value">{url}</stringProp></elementProp>'
+            '</collectionProp></elementProp>'
+            '<stringProp name="classname">io.axtutorlog.jmeter.backend.EventCollectorBackendListener</stringProp>'
+            '</BackendListener><hashTree/>')
+
+
+def transaction(name, parent, body):
+    return (f'<TransactionController testclass="TransactionController" testname="{name}">'
+            f'<boolProp name="TransactionController.parent">{parent}</boolProp></TransactionController>'
+            f'<hashTree>{body}</hashTree>')
+
+
+SCRIPT = ('<JSR223Sampler testclass="JSR223Sampler" testname="prepare">'
+          '<stringProp name="scriptLanguage">groovy</stringProp></JSR223Sampler><hashTree/>')
+
+
+class ListenerStatusTest(unittest.TestCase):
+    def test_reports_a_missing_listener(self):
+        self.assertEqual({"found": False, "collectorUrl": None}, listener_status(plan_with(sampler("login"))))
+
+    def test_reports_the_listener_and_its_collector_url(self):
+        source = plan_with(sampler("login"), backend_listener(url="http://127.0.0.1:9000/events"))
+        self.assertEqual({"found": True, "collectorUrl": "http://127.0.0.1:9000/events"}, listener_status(source))
+
+    def test_a_disabled_listener_does_not_count(self):
+        self.assertFalse(listener_status(plan_with(sampler("login"), backend_listener(enabled="false")))["found"])
+
+    def test_a_listener_under_a_disabled_controller_does_not_count(self):
+        body = '<GenericController testclass="GenericController" testname="off" enabled="false"/>' \
+               f'<hashTree>{backend_listener()}</hashTree>{sampler("login")}'
+        self.assertFalse(listener_status(plan_with(body))["found"])
+
+
+class JmxCoverageTest(unittest.TestCase):
+    def test_a_transaction_without_parent_sample_keeps_its_children_and_ignores_its_summary(self):
+        plan = parse_jmx(plan_with(transaction("buy", "false", sampler("cart") + sampler("pay"))))
+        group = plan["threadGroups"][0]
+        self.assertEqual(["cart", "pay"], [step["label"] for step in group["steps"]])
+        self.assertEqual(["buy"], group["ignoredLabels"])
+        self.assertEqual([], plan["warnings"])
+
+    def test_a_transaction_with_parent_sample_is_one_step(self):
+        plan = parse_jmx(plan_with(transaction("buy", "true", sampler("cart") + sampler("pay"))))
+        steps = plan["threadGroups"][0]["steps"]
+        self.assertEqual([("buy", "TransactionController", False)], [(s["label"], s["sampler"], s["script"]) for s in steps])
+
+    def test_a_non_http_sampler_is_a_script_step_reported_as_a_notice(self):
+        plan = parse_jmx(plan_with(SCRIPT + sampler("login")))
+        self.assertEqual([True, False], [step["script"] for step in plan["threadGroups"][0]["steps"]])
+        self.assertEqual([], plan["warnings"])
+        self.assertEqual(1, len(plan["notices"]))
+
+    def test_warns_about_plugin_thread_groups_instead_of_dropping_them_silently(self):
+        plugin = ('<com.blazemeter.jmeter.threads.concurrency.ConcurrencyThreadGroup testclass="com.blazemeter.jmeter.threads.concurrency.ConcurrencyThreadGroup" testname="ramp"/>'
+                  f'<hashTree>{sampler("x")}</hashTree>')
+        plan = parse_jmx(plan_with(sampler("login"), plugin))
+        self.assertEqual(["Journey TG"], [group["name"] for group in plan["threadGroups"]])
+        self.assertEqual(1, len(plan["warnings"]))
+        self.assertIn("ConcurrencyThreadGroup", plan["warnings"][0])
+
+
+class JmxCoverageTrackerTest(unittest.TestCase):
+    def setUp(self):
+        self.tracker = FlowTracker()
+
+    def correlations(self, body, labels):
+        self.tracker.set_plan(parse_jmx(plan_with(body)))
+        events = [e for i, label in enumerate(labels) for e in self.tracker.sample(sample(label, i * 100))]
+        return events, [e["correlationId"] for e in events if e.get("phase") == "completed"]
+
+    def test_a_transaction_summary_sample_leaves_the_flow_alone(self):
+        # Real JMeter order without "Generate parent sample": children, then the summary.
+        events, done = self.correlations(transaction("buy", "false", sampler("cart") + sampler("pay")),
+                                         ["cart", "pay", "buy", "cart", "pay", "buy"])
+        self.assertFalse([e for e in events if e.get("unmatched")])
+        self.assertEqual(["Journey TG 1-1#1"] * 2 + ["Journey TG 1-1#2"] * 2, done)
+
+    def test_a_sample_outside_the_plan_does_not_start_a_new_iteration(self):
+        events, done = self.correlations(sampler("login") + sampler("report"), ["login", "stray", "report"])
+        self.assertEqual(1, len([e for e in events if e.get("unmatched")]))
+        self.assertEqual(["Journey TG 1-1#1", "Journey TG 1-1#1"], done)
