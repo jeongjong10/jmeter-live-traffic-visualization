@@ -318,6 +318,18 @@ class JmxCoverageTest(unittest.TestCase):
         self.assertEqual([], plan["warnings"])
         self.assertEqual(1, len(plan["notices"]))
 
+    def test_a_request_sampler_other_than_http_counts_like_http(self):
+        jdbc = ('<JDBCSampler testclass="JDBCSampler" testname="query">'
+                '<stringProp name="query">select 1</stringProp></JDBCSampler><hashTree/>')
+        plan = parse_jmx(plan_with(jdbc + SCRIPT))
+        self.assertEqual([("query", False), ("prepare", True)], [(s["label"], s["script"]) for s in plan["threadGroups"][0]["steps"]])
+        self.assertEqual(1, len(plan["notices"]))
+
+    def test_a_plugin_sampler_that_only_simulates_is_a_script_step(self):
+        dummy = '<kg.apc.jmeter.samplers.DummySampler testclass="kg.apc.jmeter.samplers.DummySampler" testname="fake"/><hashTree/>'
+        plan = parse_jmx(plan_with(dummy + sampler("login")))
+        self.assertEqual([True, False], [s["script"] for s in plan["threadGroups"][0]["steps"]])
+
     def test_warns_about_plugin_thread_groups_instead_of_dropping_them_silently(self):
         plugin = ('<com.blazemeter.jmeter.threads.concurrency.ConcurrencyThreadGroup testclass="com.blazemeter.jmeter.threads.concurrency.ConcurrencyThreadGroup" testname="ramp"/>'
                   f'<hashTree>{sampler("x")}</hashTree>')
@@ -347,3 +359,51 @@ class JmxCoverageTrackerTest(unittest.TestCase):
         events, done = self.correlations(sampler("login") + sampler("report"), ["login", "stray", "report"])
         self.assertEqual(1, len([e for e in events if e.get("unmatched")]))
         self.assertEqual(["Journey TG 1-1#1", "Journey TG 1-1#1"], done)
+
+
+def simple(name, body, enabled="true"):
+    return (f'<GenericController testclass="GenericController" testname="{name}" enabled="{enabled}"/>'
+            f'<hashTree>{body}</hashTree>')
+
+
+def if_controller(name, body):
+    return (f'<IfController testclass="IfController" testname="{name}">'
+            '<stringProp name="IfController.condition">true</stringProp></IfController>'
+            f'<hashTree>{body}</hashTree>')
+
+
+class StepGroupsTest(unittest.TestCase):
+    """btoc 실패 케이스 TG 모양: 최상위 Simple 묶음과 If 안의 Simple."""
+
+    BODY = (sampler("ready")
+            + simple("토큰 발급", sampler("t1") + sampler("t2"))
+            + if_controller("범위 2", simple("자체 응시자", sampler("r1")
+                                            + simple("예약건 삭제", sampler("d1"))
+                                            + simple("선택", sampler("off"), enabled="false")))
+            + simple("반복 안", '<LoopController testclass="LoopController" testname="lc">'
+                     '<intProp name="LoopController.loops">3</intProp></LoopController>'
+                     f'<hashTree>{sampler("q")}</hashTree>'))
+
+    def test_records_enclosing_simple_and_if_controllers_outermost_first(self):
+        steps = parse_jmx(plan_with(self.BODY))["threadGroups"][0]["steps"]
+        self.assertEqual(["ready", "t1", "t2", "r1", "d1", "q"], [s["label"] for s in steps])
+        self.assertEqual([[], ["토큰 발급"], ["토큰 발급"], ["범위 2", "자체 응시자"], ["범위 2", "자체 응시자", "예약건 삭제"], ["반복 안"]],
+                         [[g["name"] for g in s["groups"]] for s in steps])
+        # 같은 컨트롤러 아래 단계는 같은 구간 id를 갖고, 구간 id는 Thread Group 안에서 트리 순서로 매긴다(비활성 컨트롤러는 건너뜀).
+        self.assertEqual([[], ["g1"], ["g1"], ["g2", "g3"], ["g2", "g3", "g4"], ["g5"]],
+                         [[g["id"] for g in s["groups"]] for s in steps])
+
+    def test_a_loop_inside_a_section_keeps_both_its_loop_scope_and_its_section(self):
+        step = parse_jmx(plan_with(self.BODY))["threadGroups"][0]["steps"][-1]
+        self.assertEqual((["l1"], True, ["g5"]), (step["loopScopes"], step["repeat"], [g["id"] for g in step["groups"]]))
+
+    def test_the_live_test_tree_records_the_same_sections(self):
+        def node(tag, name, children):
+            return [{"tag": tag, "name": name, "enabled": True, "props": {}}, children]
+        tree = node("TestPlan", "plan", node("ThreadGroup", "Journey TG",
+                    node("HTTPSamplerProxy", "ready", [])
+                    + node("GenericController", "토큰 발급", node("HTTPSamplerProxy", "t1", []))
+                    + node("IfController", "범위 2", node("GenericController", "자체 응시자", node("HTTPSamplerProxy", "r1", [])))))
+        steps = parse_test_tree(tree)["threadGroups"][0]["steps"]
+        self.assertEqual([[], [{"id": "g1", "name": "토큰 발급"}], [{"id": "g2", "name": "범위 2"}, {"id": "g3", "name": "자체 응시자"}]],
+                         [s["groups"] for s in steps])
