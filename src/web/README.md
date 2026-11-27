@@ -21,13 +21,13 @@ collector가 보내는 이벤트로 JMeter 실행을 실시간으로 보여 주�
 | `src/components/plan/BaselineControl.tsx` | 상단 기준 지정·해제 조작, 단계 상세의 기준 대비 줄 |
 | `src/services/flowStore.ts` | 단계 이벤트(`started`·`completed`·`aborted`·`cancelled`·`halted`)를 사용자별 방문(visit)으로 누적 |
 | `src/services/stepGroups.ts` | 구간 접기: 20단계 초과 TG를 가장 바깥 Simple·If Controller 구간으로 묶고 구간 합산 상태 계산 (`src/hooks/useFlowSections.ts`가 단계 흐름·요약 줄에 연결) |
-| `src/services/loadModel.ts` | 부하형 화면 계산: 부하형 판정(`isLoadGroup`), Ramp-up 계획 사용자 수, 사용자 수별 처리량·p95, 포화 지점(`saturationPoint`), 응답시간 히스토그램 |
-| `src/services/flowModel.ts` | 화면 계산: 단계 상태·평소 대비·완료 상태 최대치(`stepPeaks`)·최종 배지·집계 보고서·시간 구간 계열·히트맵 격자 |
+| `src/services/loadModel.ts` | 부하형 화면 계산: 부하형 판정(`isLoadGroup`), Ramp-up 계획 사용자 수, 사용자 수별 처리량·p95(`userLevels`), 포화 지점(`saturationPoint`), 응답시간 히스토그램, 부하형 화면에서 그래프 선택 목록에서 뺄 그래프(`pickableCharts`) |
+| `src/services/flowModel.ts` | 화면 계산: 단계 상태·상단 KPI 처리량(`overallThroughput`, 최근 1초 완료 수)·평소 대비·완료 상태 최대치(`stepPeaks`)·최종 배지·집계 보고서·시간 구간 계열·히트맵 격자 |
 | `src/components/PlanFlowView.tsx` | 대시보드: 고정 영역(제목·KPI·재생 조작부·전체 단계 요약), 그래프, 오류 요약, 업무 흐름, 아래 표 탭 |
 | `src/components/plan/FlowPipeline.tsx` | 단계 흐름 보기(노드·간선·사용자 토큰)와 **보는 법** 범례 |
 | `src/components/TopologyCanvas.tsx` | 요청·응답 왕복 보기(Canvas) |
 | `src/components/plan/StepSummaryStrip.tsx` | 전체 단계 요약 줄 |
-| `src/components/plan/LoadView.tsx` | 부하형 화면(부하 곡선·포화 지점·응답시간 분포)과 업무 흐름형/부하형 선택(브라우저에 기억) |
+| `src/components/plan/LoadView.tsx` | 부하형 화면(부하 곡선·포화 지점·응답시간 분포)과 업무 흐름형/부하형 선택(브라우저에 기억). 사용자 수 대비 처리량·p95 그래프(`ScalabilityChart`)는 시간축 그래프 목록과 함께 쓴다 |
 | `src/components/plan/TimeSeriesCharts.tsx` | 시간축 그래프(선택형) |
 | `src/components/plan/StepHeatmap.tsx` | 단계×시간 히트맵 탭 |
 | `src/components/plan/AggregateReport.tsx`, `ResultsTree.tsx`, `UserTimeline.tsx`, `ErrorSummary.tsx`, `ThreadSettings.tsx` | 집계 보고서, 결과 트리, 사용자 타임라인, 오류 요약, 쓰레드 속성 |

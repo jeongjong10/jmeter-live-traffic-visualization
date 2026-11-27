@@ -11,7 +11,7 @@ import ErrorSummary from './plan/ErrorSummary';
 import StepSummaryStrip from './plan/StepSummaryStrip';
 import StepHeatmap from './plan/StepHeatmap';
 import LoadView, { useViewKind, ViewKindSelect } from './plan/LoadView';
-import { aggregateReport, finalBadges, flowAt, scriptStepIds, stagesOf, stepPeaks, stepStates, timeSeries, type Badge, type Visit } from '../services/flowModel';
+import { aggregateReport, finalBadges, flowAt, overallThroughput, scriptStepIds, stagesOf, stepPeaks, stepStates, timeSeries, type Badge, type Visit } from '../services/flowModel';
 import type { PlanFlow } from '../hooks/usePlanFlow';
 import { useFlowSections } from '../hooks/useFlowSections';
 import { useBaseline, useBaselineComparison } from '../hooks/useBaseline';
@@ -196,7 +196,7 @@ export default function PlanFlowView({ flow }: { flow: PlanFlow }) {
       <section id="jlt-kpis" className="mx-auto grid max-w-7xl grid-cols-2 gap-1.5 px-4 py-1.5 sm:grid-cols-5 lg:px-8">
         <Tile id="jlt-kpi-status" label={viewing ? '저장된 기록' : mode === 'live' ? `실시간 (${LIVE_DELAY_MS / 1000}초 지연)` : `재생 ${speed}×`} value={!flow.connected ? 'collector 연결 끊김' : !test.started ? '시작 대기' : completed ? '실행 완료 · 최대치 표시' : test.ended ? '테스트 종료' : '테스트 실행 중'} red={!flow.connected} />
         <Tile id="jlt-kpi-active-users" label="활성 사용자" value={`${now?.active ?? 0} / ${plannedUsers}명`} />
-        <Tile id="jlt-kpi-throughput" label="처리량" value={`${(now?.throughput ?? 0).toFixed(1)} req/s`} />
+        <Tile id="jlt-kpi-throughput" label="처리량" value={`${overallThroughput(flowState.steps, scripts).toFixed(1)} req/s`} />
         <Tile id="jlt-kpi-p95" label="p95 응답시간 (누적)" value={`${Math.round(report.total.p95Ms).toLocaleString()} ms`} />
         <Tile id="jlt-kpi-errors" label="오류율 (누적)" value={`${report.total.errorPct.toFixed(1)}% · ${errorCount}건`} red={report.total.errorPct > 0} />
       </section>

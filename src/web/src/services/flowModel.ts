@@ -110,6 +110,11 @@ export function stepStates(visits: Visit[], stages: StageDefinition[], cursor: n
   return { steps, started: new Set(shown.map(visit => visit.correlationId)).size, finished: new Set(done.filter(visit => visit.stepId === lastStep).map(visit => visit.correlationId)).size };
 }
 
+/** Top KPI throughput (project.md 8.2): completions in the last second, summed over every step except `excluded` (scripts); each step uses the `stepStates` window. */
+export function overallThroughput(steps: StepState[], excluded: ReadonlySet<string>): number {
+  return steps.reduce((sum, step) => excluded.has(step.stepId) ? sum : sum + step.throughput, 0);
+}
+
 /** One time bucket of the over-time charts (JMeter dashboard "Over Time" graphs). */
 export type SeriesPoint = { t: number; active: number; throughput: number; p50: number | null; p95: number | null; errors: number;
   p90: number | null; p99: number | null; errorPct: number | null;

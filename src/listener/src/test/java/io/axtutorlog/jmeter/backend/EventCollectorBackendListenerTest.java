@@ -7,6 +7,9 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executors;
+import java.util.function.BooleanSupplier;
 import java.util.concurrent.atomic.AtomicReference;
 import org.apache.jmeter.samplers.SampleResult;
 import org.apache.jmeter.visualizers.backend.BackendListenerContext;
@@ -76,6 +79,7 @@ class EventCollectorBackendListenerTest {
             listener.setupTest(context);
 
             listener.handleSampleResults(List.of(sample("unavailable")), context);
+            listener.teardownTest(context);
 
             EventCollectorBackendListener.ListenerMetrics metrics = listener.metrics();
             assertEquals(0, metrics.successfulBatches());
@@ -85,6 +89,110 @@ class EventCollectorBackendListenerTest {
         } finally {
             server.stop(0);
         }
+    }
+
+    @Test
+    void sendsPendingSamplesOnTheIntervalWithoutANewSample() throws Exception {
+        List<String> bodies = new CopyOnWriteArrayList<>();
+        HttpServer server = recordingServer(bodies, 0);
+        try {
+            EventCollectorBackendListener listener = new EventCollectorBackendListener();
+            BackendListenerContext context = context(server, "100", "200");
+            listener.setupTest(context);
+
+            listener.handleSampleResults(List.of(sample("lonely")), context);
+            // No further handleSampleResults call: only the interval timer can deliver it.
+            assertTrue(waitFor(() -> listener.metrics().successfulBatches() == 1, 2_000),
+                    "interval flush did not deliver the sample");
+            assertTrue(bodies.stream().anyMatch(body -> body.contains("\"label\":\"lonely\"")));
+            assertEquals(0, listener.metrics().pending());
+
+            listener.teardownTest(context);
+            assertEquals(1, listener.metrics().successfulBatches());
+            assertTrue(bodies.get(bodies.size() - 1).startsWith("[{\"eventType\":\"test\",\"phase\":\"ended\""));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void doesNotBlockTheCallerWhileTheCollectorIsSlow() throws Exception {
+        List<String> bodies = new CopyOnWriteArrayList<>();
+        HttpServer server = recordingServer(bodies, 800);
+        try {
+            EventCollectorBackendListener listener = new EventCollectorBackendListener();
+            BackendListenerContext context = context(server, "1", "60000");
+            listener.setupTest(context);
+
+            long startedAt = System.nanoTime();
+            listener.handleSampleResults(List.of(sample("slow-1"), sample("slow-2")), context);
+            long elapsedMillis = (System.nanoTime() - startedAt) / 1_000_000;
+            assertTrue(elapsedMillis < 400, "handleSampleResults waited " + elapsedMillis + " ms for the collector");
+
+            listener.teardownTest(context);
+            assertEquals(2, listener.metrics().successfulBatches());
+            assertEquals(0, listener.metrics().failedBatches());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void teardownSendsTheRestBeforeTheEndedMarker() throws Exception {
+        List<String> bodies = new CopyOnWriteArrayList<>();
+        HttpServer server = recordingServer(bodies, 0);
+        try {
+            EventCollectorBackendListener listener = new EventCollectorBackendListener();
+            BackendListenerContext context = context(server, "100", "60000");
+            listener.setupTest(context);
+
+            listener.handleSampleResults(List.of(sample("last")), context);
+            listener.teardownTest(context);
+
+            assertEquals(3, bodies.size());
+            assertTrue(bodies.get(1).contains("\"label\":\"last\""));
+            assertTrue(bodies.get(2).startsWith("[{\"eventType\":\"test\",\"phase\":\"ended\""));
+            assertEquals(1, listener.metrics().successfulBatches());
+            assertEquals(0, listener.metrics().pending());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** Loopback collector that records each body and answers 202 after `delayMillis`. */
+    private static HttpServer recordingServer(List<String> bodies, long delayMillis) throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(Executors.newCachedThreadPool());
+        server.createContext("/events", exchange -> {
+            String received = new String(exchange.getRequestBody().readAllBytes());
+            try {
+                Thread.sleep(delayMillis);
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+            }
+            bodies.add(received);
+            exchange.sendResponseHeaders(202, -1);
+            exchange.close();
+        });
+        server.start();
+        return server;
+    }
+
+    private static BackendListenerContext context(HttpServer server, String batchSize, String flushIntervalMillis) {
+        return new BackendListenerContext(Map.of(
+                EventCollectorBackendListener.COLLECTOR_URL,
+                "http://127.0.0.1:" + server.getAddress().getPort() + "/events",
+                EventCollectorBackendListener.BATCH_SIZE, batchSize,
+                EventCollectorBackendListener.FLUSH_INTERVAL_MILLIS, flushIntervalMillis));
+    }
+
+    private static boolean waitFor(BooleanSupplier condition, long timeoutMillis) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + timeoutMillis;
+        while (System.currentTimeMillis() < deadline) {
+            if (condition.getAsBoolean()) return true;
+            Thread.sleep(20);
+        }
+        return condition.getAsBoolean();
     }
 
     private static SampleResult sample(String label) {

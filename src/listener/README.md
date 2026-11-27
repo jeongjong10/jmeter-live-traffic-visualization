@@ -15,7 +15,7 @@
 | --- | --- | --- |
 | `collectorUrl` | `http://127.0.0.1:8765/events` | 필수. loopback HTTP(S) collector 엔드포인트. |
 | `batchSize` | `100` | POST 한 번에 담을 정규화된 샘플 수. |
-| `flushIntervalMillis` | `1000` | POST 전까지의 최대 대기 간격. |
+| `flushIntervalMillis` | `1000` | 쌓인 샘플을 보내는 주기. 새 샘플이 오지 않아도 주기마다 보냅니다. |
 | `connectTimeoutMillis` | `1000` | collector 요청의 연결 타임아웃. |
 | `requestTimeoutMillis` | `2000` | collector 요청의 전체(end-to-end) 타임아웃. |
 
@@ -24,6 +24,12 @@
 이전 수명주기 방식 호환용 `flowId`, `correlationId`, `journeyId`, `stepId`, `stepOrder`,
 `previousStepId`, `phase`, `outcome`입니다. `failureMessage`는 실패한 샘플에만 Assertion 메시지(없으면
 응답 메시지)를 앞 200자까지 담고, 응답 본문·헤더는 보내지 않습니다.
+
+전송은 별도 전송 스레드(`event-collector-sender`) 하나가 맡습니다. JMeter 리스너 작업 스레드는
+샘플을 정규화해 쌓기만 하고 HTTP 응답을 기다리지 않으므로, collector가 느려도 JMeter 리스너 큐가
+차서 테스트 스레드가 멈추지 않습니다. `batchSize`가 차면 그 배치를 전송 스레드에 넘기고,
+`flushIntervalMillis`마다 쌓인 나머지를 보냅니다. 전송 대기 배치가 100개 쌓여 있으면 새 배치는
+버리고 로그로 남깁니다. 테스트 종료 시 남은 샘플을 보낸 뒤 종료 표시를 보내며, 최대 10초 기다립니다.
 
 전달 정책은 **at-most-once**입니다. 요청은 한 번만 시도하며, 2xx가 아닌
 응답, 연결 오류, 타임아웃은 로그로 남기고 해당 배치를 버립니다.

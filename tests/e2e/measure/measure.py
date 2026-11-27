@@ -38,7 +38,6 @@ MOCK = ROOT / "tests/e2e/btoc-like/server.py"
 OUT = ROOT / "logs/e2e/measure"
 JMETER = os.environ.get("JMETER_BIN", "/opt/apache-jmeter-5.6.3/bin/jmeter")
 LIVE_DELAY_MS = 1500  # src/web/src/components/PlanFlowView.tsx LIVE_DELAY_MS
-NICE_BUCKETS = [250, 500, 1000, 2000, 5000, 10000, 30000, 60000]  # flowModel.ts timeSeries
 
 
 def pct(values: list[float], q: float) -> float:
@@ -135,28 +134,22 @@ def jtl_summary(rows: list[dict]) -> dict:
 
 
 def classify_zero_kpi(probe: dict, rows: list[dict]) -> dict:
-    """실행 중 KPI 처리량이 0.0으로 보인 순간을 화면 계산(timeSeries 버킷)을 재현해 분류한다(근사)."""
+    """실행 중 KPI 처리량이 0.0으로 보인 순간을 화면 계산(최근 1초 완료 수, flowModel.ts overallThroughput)을 재현해 분류한다(근사)."""
     ends = sorted(int(r["timeStamp"]) + int(r["elapsed"]) for r in rows)
     first_start = min(int(r["timeStamp"]) for r in rows)
     end_received = sorted((record[0], record[1]) for record in probe["records"])
     running = [k for k in probe["kpi"] if k[2] == "테스트 실행 중"]
     zeros = [k for k in running if k[1].startswith("0.0")]
-    kinds = {"beforeFirstSample": 0, "emptyBucket": 0, "notYetArrived": 0, "other": 0}
-    buckets: dict[int, int] = {}
+    kinds = {"beforeFirstSample": 0, "emptyWindow": 0, "notYetArrived": 0, "other": 0}
     for t, _, _ in zeros:
         cursor = t - LIVE_DELAY_MS
         if cursor < first_start:
             kinds["beforeFirstSample"] += 1
             continue
-        latest = max((e for e, r in end_received if r <= t), default=cursor)
-        span = max(1, max(latest, cursor) - first_start)
-        size = next((b for b in NICE_BUCKETS if span / b <= 150), 60000)
-        buckets[size] = buckets.get(size, 0) + 1
-        lo = first_start + (cursor - first_start) // size * size
-        truth = sum(lo <= e < lo + size for e in ends)
-        arrived = sum(lo <= e < lo + size and r <= t for e, r in end_received)
-        kinds["emptyBucket" if truth == 0 else "notYetArrived" if arrived == 0 else "other"] += 1
-    return {"runningSamples": len(running), "zeroSamples": len(zeros), "kinds": kinds, "bucketMsOfZeros": buckets}
+        truth = sum(cursor - 1000 < e <= cursor for e in ends)
+        arrived = sum(cursor - 1000 < e <= cursor and r <= t for e, r in end_received)
+        kinds["emptyWindow" if truth == 0 else "notYetArrived" if arrived == 0 else "other"] += 1
+    return {"runningSamples": len(running), "zeroSamples": len(zeros), "kinds": kinds}
 
 
 def latency(args) -> None:

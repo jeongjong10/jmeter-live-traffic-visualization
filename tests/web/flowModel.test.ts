@@ -1,4 +1,4 @@
-import { aggregateReport, slowdownAt, slowdownLevel, stagesOf, stepPeaks, stepStates, timeSeries, type PlanThreadGroup, type Visit } from '../../src/web/src/services/flowModel';
+import { aggregateReport, overallThroughput, slowdownAt, slowdownLevel, stagesOf, stepPeaks, stepStates, timeSeries, type PlanThreadGroup, type Visit } from '../../src/web/src/services/flowModel';
 import type { StageDefinition } from '../../src/web/src/components/TopologyCanvas';
 
 let seq = 0;
@@ -67,6 +67,31 @@ describe('stepStates', () => {
     expect(state.calls).toBe(30);
     expect(state.reached).toBe(1);
     expect(state.averageMs).toBe(100);
+  });
+});
+
+describe('overallThroughput (상단 KPI 처리량)', () => {
+  // 1 VU, a request every 400 ms (2.5 req/s): a 250·500 ms chart bucket is often empty, the last 1 s never is.
+  const visits = Array.from({ length: 20 }, (_, index) => visit(index % 2 ? 'answer' : 'login', index * 400, 100, { correlationId: 'u-1vu' }));
+
+  it('최근 1초 완료 수를 단계 처리량과 같은 규칙으로 합한다', () => {
+    const { steps } = stepStates(visits, STAGES, 4_050);
+    expect(overallThroughput(steps, new Set())).toBe(steps[0].throughput + steps[1].throughput);
+    // Ends at 3300, 3700 and 4100 > 4050: only (3050, 4050] counts.
+    expect(overallThroughput(steps, new Set())).toBe(2);
+  });
+
+  it('저부하(1 VU)에서 실행 중에 0이 되지 않는다', () => {
+    const values = Array.from({ length: 30 }, (_, index) => overallThroughput(stepStates(visits, STAGES, 1_200 + index * 200).steps, new Set()));
+    expect(Math.min(...values)).toBeGreaterThan(0);
+  });
+
+  it('스크립트 단계는 빼고 센다', () => {
+    const stages: StageDefinition[] = [{ id: 'prepare', name: '준비', endpoint: '스크립트 · KPI 제외', script: true }, ...STAGES];
+    const all = [visit('prepare', 0, 100), visit('login', 100, 100), visit('answer', 200, 100)];
+    const { steps } = stepStates(all, stages, 500);
+    expect(overallThroughput(steps, new Set())).toBe(3);
+    expect(overallThroughput(steps, new Set(['prepare']))).toBe(2);
   });
 });
 
